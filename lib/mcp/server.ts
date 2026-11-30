@@ -16,7 +16,8 @@ export function buildMcpServer(ctx: McpContext): McpServer {
         "Amounts are in the ad account currency (usually VND). Dates are Vietnam time. " +
         "Read tools return real live data; prefer get_campaigns_over_target and get_today_inbox to find what matters, " +
         "then the X-ray tools for root causes, and get_change_history/get_playbook to see what worked before. " +
-        "To change anything: call a propose_* tool (real dry run, nothing changes), show the user the summary, and only after they approve call apply_change with confirm=\"XAC NHAN\". Never apply without the user's explicit approval in this conversation.",
+        "Use get_write_readiness for current local write gates and get_entity_state for exact status/account/parent observations; never create a mutation proposal just to read state. " +
+        "To change anything: call a propose_* tool (real dry run, nothing changes), show the user the summary, and only after they approve call apply_change with confirm=\"XAC NHAN\". Never apply without the user's explicit approval in this conversation. A submitted or needs_reconciliation result is not verified success; never replay an uncertain proposal or infer a retry delay not supplied by the provider.",
     },
   )
   registerReadTools(server, ctx)

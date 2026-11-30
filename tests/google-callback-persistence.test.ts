@@ -50,17 +50,19 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(
 
 it("GET persists encrypted credentials, uses the exchange client pair, and reloads in a cold process", async () => {
   await store.saveGoogleCredentials(file, { clientId: "synthetic-stale-client", clientSecret: "synthetic-stale-secret" }, co => co);
-  // Simulate a newer client pair already loaded by settings, with stale disk counterparts.
+  // Conflicting runtime values cannot override the saved OAuth pair.
+  vi.stubEnv("GOOGLE_ADS_CLIENT_ID", "synthetic-current-client");
+  vi.stubEnv("GOOGLE_ADS_CLIENT_SECRET", "synthetic-current-secret");
   const { markFromSettings } = await import("@/lib/settings/env-origin");
   markFromSettings("GOOGLE_ADS_CLIENT_ID"); markFromSettings("GOOGLE_ADS_CLIENT_SECRET");
   const res = await route.GET(request());
   expect(res.headers.get("location")).toBe("http://localhost/settings?google_oauth_saved=true");
   expect(res.headers.get("set-cookie")).toContain("Max-Age=0");
   const body = provider.mock.calls[0][1].body as URLSearchParams;
-  expect(body.get("client_id")).toBe("synthetic-current-client");
-  expect(body.get("client_secret")).toBe("synthetic-current-secret");
-  expect(store.readGoogleCredentials(file)).toMatchObject({ clientId: "synthetic-current-client", clientSecret: "synthetic-current-secret", refreshToken: "synthetic-new-refresh" });
-  expect(process.env.GOOGLE_ADS_CLIENT_SECRET).toBe("synthetic-current-secret");
+  expect(body.get("client_id")).toBe("synthetic-stale-client");
+  expect(body.get("client_secret")).toBe("synthetic-stale-secret");
+  expect(store.readGoogleCredentials(file)).toMatchObject({ clientId: "synthetic-stale-client", clientSecret: "synthetic-stale-secret", refreshToken: "synthetic-new-refresh" });
+  expect(process.env.GOOGLE_ADS_CLIENT_SECRET).toBe("synthetic-stale-secret");
   expect(JSON.parse(fs.readFileSync(file, "utf8")).refreshToken.__enc).toBe(true);
   const cold = JSON.parse(execFileSync(process.execPath, [path.join(root, "tests/fixtures/google-credentials-child.cjs"), root, file], { env: { NODE_ENV: "test", DATA_ENCRYPTION_KEY: key }, encoding: "utf8", timeout: 15000 }));
   expect(cold).toMatchObject({ effective: true, persisted: true, auth: "not-tested" });
@@ -92,12 +94,12 @@ it.each(["corrupt", "wrong-key"])("preserves %s storage and runtime", async kind
   expect(process.env.GOOGLE_ADS_REFRESH_TOKEN).toBe("synthetic-old"); expect(mocks.audit).not.toHaveBeenCalled();
 });
 
-it("persists but explicitly requires reconnect when infra refresh token wins", async () => {
+it("persists and overrides conflicting bootstrap refresh token", async () => {
   vi.stubEnv("GOOGLE_ADS_REFRESH_TOKEN", "synthetic-infra-refresh");
-  status(await route.GET(request()), "reconnect_required_env_conflict");
-  expect(process.env.GOOGLE_ADS_REFRESH_TOKEN).toBe("synthetic-infra-refresh");
+  expect((await route.GET(request())).headers.get("location")).toBe("http://localhost/settings?google_oauth_saved=true");
+  expect(process.env.GOOGLE_ADS_REFRESH_TOKEN).toBe("synthetic-new-refresh");
   expect(store.readGoogleCredentials(file).refreshToken).toBe("synthetic-new-refresh");
-  expect(mocks.audit.mock.calls[0][7]).toEqual({ note: "oauth_saved_reconnect_required; google_api_read_not_tested" });
+  expect(mocks.audit.mock.calls[0][7]).toEqual({ note: "oauth_saved_effective; google_api_read_not_tested" });
 });
 
 it.each(["unauthorized", "rbac", "state"])("%s blocks exchange and every store write", async kind => {

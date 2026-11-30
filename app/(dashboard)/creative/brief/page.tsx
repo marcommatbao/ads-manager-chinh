@@ -7,6 +7,7 @@ import { FileText, ArrowLeft, History, X, Sparkles, Loader2 } from "lucide-react
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { BriefBuilder } from "@/components/creative/BriefBuilder";
+import { ExperimentRegistry } from "@/components/creative/ExperimentRegistry";
 import { BriefReviewPanel } from "@/components/creative/BriefReviewPanel";
 import { BriefPreview } from "@/components/creative/BriefPreview";
 import { BriefStatusBadge } from "@/components/creative/BriefStatusBadge";
@@ -232,6 +233,7 @@ export default function CreativeBriefPage() {
               </div>
             )}
             <BriefPreview brief={viewingBrief} />
+            {viewingDraft && <ExperimentRegistry key={viewingDraft.id} draft={viewingDraft} canEdit={!!session.user && hasPermission(session.user.role, "can_edit")} />}
             {viewingDraft && <BriefReviewPanel key={`${viewingDraft.id}:${viewingDraft.revision}`} draft={viewingDraft} canEdit={!!session.user && hasPermission(session.user.role, "can_edit")} onChange={next => { setViewingDraft(next); if (next.output) setViewingBrief(next.output); }} />}
           </div>
         ) : (

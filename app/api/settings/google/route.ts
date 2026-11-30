@@ -1,3 +1,4 @@
+import { effectiveGoogleEnv } from "@/lib/settings/google-credentials";
 // GET  /api/settings/google — read current Google Ads credentials (masked)
 // POST /api/settings/google — save Google Ads credentials
 import { NextRequest, NextResponse } from "next/server";
@@ -6,15 +7,11 @@ import { maskSecret, isMaskedPlaceholder } from "@/lib/settings/validators/crede
 import { writeAuditEntry } from "@/lib/settings/audit";
 import { guardViewCredentials, guardEditCredentials } from "@/lib/settings/guards";
 import path from "path";
-import { readGoogleCredentials, saveGoogleCredentials, googleCredentialProvenance, type GoogleSettings } from "@/lib/settings/google-credentials";
+import { saveGoogleCredentials, googleCredentialProvenance, type GoogleSettings } from "@/lib/settings/google-credentials";
 import { cleanCompanyMap, digitsOnly, envSuffix } from "@/lib/settings/company-ids";
 import { companyIds, companyLabel } from "@/lib/companies";
 
 const SETTINGS_PATH = path.resolve(process.cwd(), "data/google-settings.json");
-
-function readSettings(): GoogleSettings {
-  try { return readGoogleCredentials(SETTINGS_PATH); } catch { return {}; }
-}
 
 // GET — masked values; never expose raw secrets
 export async function GET() {
@@ -23,15 +20,17 @@ export async function GET() {
   const credGuard = guardViewCredentials(user);
   if (credGuard) return credGuard;
 
-  const saved = readSettings();
+  const provenance = googleCredentialProvenance(SETTINGS_PATH, envSuffix);
+  if (provenance.storage === "unreadable") return NextResponse.json({ ok: false, provenance, error: "Google credential storage/configuration unavailable" }, { status: 503 });
+  const effective = effectiveGoogleEnv(SETTINGS_PATH, envSuffix);
   const raw = {
-    developerToken:  process.env.GOOGLE_ADS_DEVELOPER_TOKEN   || saved.developerToken  || "",
-    clientId:        process.env.GOOGLE_ADS_CLIENT_ID         || saved.clientId        || "",
-    clientSecret:    process.env.GOOGLE_ADS_CLIENT_SECRET     || saved.clientSecret    || "",
-    refreshToken:    process.env.GOOGLE_ADS_REFRESH_TOKEN     || saved.refreshToken    || "",
-    customerIdMBC:   process.env.GOOGLE_ADS_CUSTOMER_ID_MBC   || saved.customerIdMBC   || "",
-    customerIdMBI:   process.env.GOOGLE_ADS_CUSTOMER_ID_MBI   || saved.customerIdMBI   || "",
-    loginCustomerId: process.env.GOOGLE_ADS_LOGIN_CUSTOMER_ID || saved.loginCustomerId || "",
+    developerToken:  effective.GOOGLE_ADS_DEVELOPER_TOKEN || "",
+    clientId:        effective.GOOGLE_ADS_CLIENT_ID || "",
+    clientSecret:    effective.GOOGLE_ADS_CLIENT_SECRET || "",
+    refreshToken:    effective.GOOGLE_ADS_REFRESH_TOKEN || "",
+    customerIdMBC:   effective.GOOGLE_ADS_CUSTOMER_ID_MBC || "",
+    customerIdMBI:   effective.GOOGLE_ADS_CUSTOMER_ID_MBI || "",
+    loginCustomerId: effective.GOOGLE_ADS_LOGIN_CUSTOMER_ID || "",
   };
 
   return NextResponse.json({
@@ -42,13 +41,18 @@ export async function GET() {
     customerIdMBI:   raw.customerIdMBI,
     loginCustomerId: raw.loginCustomerId,
     // Đợt 21 A4: mọi công ty của bản cài (mã khách hàng không phải bí mật)
-    companies: companyIds().map((co) => ({ id: co, label: companyLabel(co), customerId: process.env[`GOOGLE_ADS_CUSTOMER_ID_${envSuffix(co)}`] || saved.customerIds?.[co] || (co === "MBC" ? raw.customerIdMBC : co === "MBI" ? raw.customerIdMBI : "") || "" })),
+    companies: companyIds().map((co) => ({ id: co, label: companyLabel(co), customerId: effective[`GOOGLE_ADS_CUSTOMER_ID_${envSuffix(co)}`] || (co === "MBC" ? raw.customerIdMBC : co === "MBI" ? raw.customerIdMBI : "") || "" })),
     // secrets — masked
     developerToken:  maskSecret(raw.developerToken),
     clientId:        maskSecret(raw.clientId),
     clientSecret:    maskSecret(raw.clientSecret),
     refreshToken:    maskSecret(raw.refreshToken),
+    // Legacy alias describes presence only, never verified provider authentication.
     connected: {
+      developerToken: !!raw.developerToken,
+      refreshToken: !!raw.refreshToken,
+    },
+    configured: {
       developerToken: !!raw.developerToken,
       refreshToken:   !!raw.refreshToken,
     },
@@ -111,9 +115,7 @@ export async function POST(request: NextRequest) {
     null, null, "ALL",
   );
 
-  const message = provenance.restartConflict
-    ? "Đã lưu vào tệp; env đang được ưu tiên. Cấu hình đã lưu chưa có hiệu lực đầy đủ và vẫn xung đột khi khởi động lại với cùng env."
-    : "Đã lưu và áp dụng cấu hình Google. Nạp lại sau restart cần giữ nguyên env, khoá mã hoá và storage; chưa kiểm tra xác thực Google.";
+  const message = "Đã lưu và áp dụng cấu hình Google; chưa kiểm tra xác thực. Sau restart cần giữ storage và khoá mã hoá, không phụ thuộc env bootstrap.";
 
   return NextResponse.json({ ok: true, message, persisted: true, effective: provenance.effective, restartConflict: provenance.restartConflict, provenance });
 }

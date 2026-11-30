@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { CheckpointRecovery } from "@/components/jobs/checkpoint-recovery";
 import { CheckpointVisibility } from "@/components/jobs/checkpoint-visibility";
 import { useState, useEffect, useCallback } from "react";
@@ -617,6 +618,10 @@ export default function JobsPage() {
           </Button>
         </div>
       </div>
+
+      <Link className="inline-block text-sm underline underline-offset-4" href="/settings/notifications#reconciliation">
+        {t("settings.reconciliation.title")}
+      </Link>
 
       {/* Đợt 22b: bộ hẹn giờ ngừng → MỌI job tự động im lặng (kể cả job canh sức khoẻ) — chỉ trang này báo được. */}
       {(data.scheduler?.status === "stale" || data.scheduler?.status === "never") && (

@@ -29,6 +29,7 @@ import type { Company } from "@/lib/case/types";
 import type { OverviewRow } from "@/lib/case/service";
 import { orderedCompanyIds, companyLabel } from "@/lib/companies/registry";
 import type { CompareGroup, CompareVerdict, RankedAdset } from "@/lib/meta/audience-compare";
+import { SupervisedPauseReadiness } from "@/components/meta/SupervisedPausePanel";
 import type { CompareResult } from "@/lib/meta/audience-compare-fetch";
 import type { WinningAudience } from "@/lib/meta/winning-audiences";
 import type { AiAssessment } from "@/lib/meta/audience-compare-ai";
@@ -160,6 +161,8 @@ export default function SoSanhTepPage() {
           <DateRangeControl value={range} onChange={(r) => { setRange(r); resetSelection(); }} maxDays={MAX_RANGE_DAYS} />
         </div>
       </div>
+
+      <SupervisedPauseReadiness authorized={canEdit} dirty={!result || result.company !== effectiveCompany || result.range.from !== range.from || result.range.to !== range.to || JSON.stringify(result.campaigns.map(c => c.id).sort()) !== JSON.stringify([...picked].sort())} />
 
       {allowedCompanies.length === 0 && (
         <EmptyState icon={AlertTriangle} title={t("meta.cmp.noCompany")} description={t("meta.cmp.noCompanyDesc")} />

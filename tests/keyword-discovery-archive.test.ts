@@ -1,0 +1,72 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { NextRequest } from 'next/server';
+import { DiscoveryStore, discoveryPolicy } from '@/lib/keyword-discovery/persistence';
+import { DiscoveryError } from '@/lib/keyword-discovery/schema';
+import { snapshot } from './keyword-discovery-fixtures';
+const fake = vi.hoisted(() => ({ actor: vi.fn(), verify: vi.fn(), assert: vi.fn(), store: null as unknown as DiscoveryStore }));
+vi.mock('@/lib/keyword-discovery/http', async original => ({ ...await original<typeof import('@/lib/keyword-discovery/http')>(), discoveryActor: fake.actor }));
+vi.mock('@/lib/keyword-discovery/sessions', () => ({ verifySession: fake.verify, assertBinding: fake.assert }));
+vi.mock('@/lib/keyword-discovery/persistence', async original => ({ ...await original<typeof import('@/lib/keyword-discovery/persistence')>(), discoveryStore: new Proxy({}, { get: (_, key) => { const value = Reflect.get(fake.store, key); return typeof value === 'function' ? value.bind(fake.store) : value; } }) }));
+import { POST } from '@/app/api/google/keyword-discovery/[id]/archive/route';
+import { GET as EXPORT } from '@/app/api/google/keyword-discovery/[id]/export/route';
+let dir: string; let file: string; let now: number; let id: string;
+const binding = 'a'.repeat(64);
+const data = { ...snapshot, candidates: [{ id: '1', text: 'example', match: 'EXACT' as const, state: 'exploration' as const, sources: ['user_seed' as const], observed: null, historical: null, reasons: [] }] };
+beforeEach(async () => {
+  vi.resetAllMocks(); dir = await mkdtemp(path.join(os.tmpdir(), 'discovery-archive-')); file = path.join(dir, 'sessions.json'); now = Date.parse(snapshot.readAt) + 1000;
+  fake.store = new DiscoveryStore(file, () => now); id = (await fake.store.create(data, binding, 'creator', 'key')).id;
+  fake.actor.mockResolvedValue('server-actor');
+  fake.verify.mockImplementation(async (company, id, revision) => ({ session: await fake.store.get(company, id, binding, revision), binding }));
+});
+afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
+const params = () => ({ params: Promise.resolve({ id }) });
+const archive = (body: object) => POST(new Request(`http://localhost/api/google/keyword-discovery/${id}/archive`, { method: 'POST', headers: { origin: 'http://localhost' }, body: JSON.stringify(body) }), params());
+it('archives exact saved revision with server actor; restart retains original evidence and blocks selection/cache/execution eligibility', async () => {
+  await fake.store.select('MBC', id, binding, 1, ['1'], 'selector');
+  expect((await archive({ company: 'MBC', expectedRevision: 1 })).status).toBe(409);
+  const before = JSON.parse(await readFile(file, 'utf8')).sessions[0];
+  expect((await archive({ company: 'MBC', expectedRevision: 2 })).status).toBe(200);
+  const restarted = new DiscoveryStore(file, () => now);
+  expect(await restarted.list('MBC', binding)).toEqual([]); expect(await restarted.list('MBC', binding, true)).toHaveLength(1);
+  const evidence = await restarted.get('MBC', id, binding, 1);
+  expect(evidence.archived).toBe(true); expect(evidence.stale).toBe(true); expect(evidence.executionEligible).toBe(false); expect(Date.parse(evidence.expiresAt)).toBeLessThanOrEqual(now);
+  expect(evidence.snapshot).toEqual(data); expect(evidence.selectedIds).toEqual([]);
+  await expect(restarted.select('MBC', id, binding, 2, [], 'actor')).rejects.toMatchObject({ code: 'SESSION_ARCHIVED' });
+  expect(await restarted.cached('MBC', binding, 'key', true)).toBeNull();
+  const stored = JSON.parse(await readFile(file, 'utf8')).sessions[0];
+  expect(stored.snapshot).toEqual(before.snapshot); expect(stored.revisions).toEqual(before.revisions); expect(stored.archived).toEqual({ at: new Date(now).toISOString(), actor: 'server-actor', revision: 2 });
+  const exported = await EXPORT(new NextRequest(`http://localhost/export?company=MBC&revision=2`), params());
+  expect(exported.status).toBe(200); const csv = await exported.text(); expect(csv).toContain('"archived"'); expect(csv).toContain('"true"'); expect(csv).toContain('"example"');
+});
+it('denies current access before lookup and rechecks current binding', async () => {
+  const lookup = vi.spyOn(fake.store, 'get');
+  fake.actor.mockRejectedValueOnce(new DiscoveryError('FORBIDDEN', 403));
+  expect((await archive({ company: 'MBC', expectedRevision: 1 })).status).toBe(403); expect(lookup).not.toHaveBeenCalled();
+  fake.assert.mockImplementationOnce(() => { throw new DiscoveryError('BINDING_CHANGED', 409); });
+  expect((await archive({ company: 'MBC', expectedRevision: 1 })).status).toBe(409); expect((await fake.store.get('MBC', id, binding)).archived).toBe(false);
+  await expect(fake.store.archive('MBI', id, binding, 1, 'actor')).rejects.toMatchObject({ code: 'SESSION_NOT_FOUND' });
+  await expect(fake.store.archive('MBC', id, 'b'.repeat(64), 1, 'actor')).rejects.toMatchObject({ code: 'BINDING_CHANGED' });
+});
+it('strict archive payload and concurrent CAS do not overwrite an accepted selection', async () => {
+  expect((await archive({ company: 'MBC', expectedRevision: 1, actor: 'forged' })).status).toBe(400);
+  const results = await Promise.allSettled([fake.store.select('MBC', id, binding, 1, ['1'], 'selector'), fake.store.archive('MBC', id, binding, 1, 'archiver')]);
+  expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+  const final = await fake.store.get('MBC', id, binding);
+  expect(final.archived ? final.revision === 1 : final.revision === 2).toBe(true);
+});
+it('archive frees active count but does not delete evidence or bypass total byte capacity', async () => {
+  const raw = JSON.parse(await readFile(file, 'utf8'));
+  raw.sessions = Array.from({ length: 200 }, (_, i) => ({ ...raw.sessions[0], id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}` })); id = raw.sessions[0].id; await writeFile(file, JSON.stringify(raw));
+  await expect(fake.store.create(data, binding, 'actor', 'key')).rejects.toMatchObject({ code: 'STORE_CAPACITY' });
+  await fake.store.archive('MBC', id, binding, 1, 'actor'); await fake.store.create(data, binding, 'actor', 'key');
+  expect(await fake.store.list('MBC', binding, true)).toHaveLength(201);
+  const full = JSON.parse(await readFile(file, 'utf8'));
+  // Valid normalized content deliberately exceeds the hard byte cap; no recovery reset.
+  full.sessions[0].snapshot.limitations = Array.from({ length: 3400 }, () => 'x'.repeat(10000));
+  const bytes = JSON.stringify(full); expect(Buffer.byteLength(bytes)).toBeGreaterThan(discoveryPolicy.maxBytes); await writeFile(file, bytes);
+  await expect(fake.store.archive('MBC', full.sessions[1].id, binding, 1, 'actor')).rejects.toMatchObject({ code: 'STORE_UNAVAILABLE' });
+  expect(await readFile(file, 'utf8')).toBe(bytes);
+});

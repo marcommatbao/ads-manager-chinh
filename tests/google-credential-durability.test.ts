@@ -41,18 +41,18 @@ describe("Google save → cold process with encrypted temporary storage", () => 
     expect(raw.refreshToken.__enc).toBe(true);
     expect(raw.provenance).toBeUndefined();
     expect(cold()).toEqual(data.provenance);
-    expect(cold()).toMatchObject({ auth: "not-tested", restart: "same-env-key-storage-required" });
+    expect(cold()).toMatchObject({ auth: "not-tested", restart: "same-key-storage-required" });
     expect(JSON.stringify(data)).not.toContain("synthetic");
     const get = await (await route.GET()).json();
     expect(get.provenance).toEqual(data.provenance);
     expect(JSON.stringify(get)).not.toContain("synthetic-refresh-secret");
   });
-  it("keeps raw env effective on save and cold startup, reporting conflict", async () => {
+  it("overrides bootstrap env on save and cold startup", async () => {
     vi.stubEnv("GOOGLE_ADS_REFRESH_TOKEN", "synthetic-infra");
     const data = await (await post({ refreshToken: "synthetic-settings" })).json();
-    expect(process.env.GOOGLE_ADS_REFRESH_TOKEN).toBe("synthetic-infra");
-    expect(data).toMatchObject({ persisted: true, effective: false, restartConflict: true });
-    expect(data.provenance.fields.find((f: { field: string }) => f.field === "refreshToken")).toMatchObject({ origin: "env", matchesSaved: false });
+    expect(process.env.GOOGLE_ADS_REFRESH_TOKEN).toBe("synthetic-settings");
+    expect(data).toMatchObject({ persisted: true, effective: true, restartConflict: false });
+    expect(data.provenance.fields.find((f: { field: string }) => f.field === "refreshToken")).toMatchObject({ origin: "settings", matchesSaved: true });
     expect(cold({ GOOGLE_ADS_REFRESH_TOKEN: "synthetic-infra" })).toEqual(data.provenance);
   });
   it("recognizes settings-origin through env-origin and allows subsequent saves", async () => {
@@ -74,7 +74,7 @@ describe("Google save → cold process with encrypted temporary storage", () => 
   it("reports wrong/missing key on cold startup without assigning encrypted objects", async () => {
     await post({ refreshToken: "synthetic-secret" });
     for (const DATA_ENCRYPTION_KEY of ["", Buffer.alloc(32, 8).toString("base64")]) {
-      const p = cold({ DATA_ENCRYPTION_KEY });
+      const p = cold({ DATA_ENCRYPTION_KEY, GOOGLE_ADS_REFRESH_TOKEN: "synthetic-stale-env" });
       expect(p).toMatchObject({ storage: "unreadable", persisted: false, effective: false, restart: "unknown" });
       expect(p.fields.find((f: { field: string }) => f.field === "refreshToken").origin).toBe("unset");
     }
@@ -90,7 +90,19 @@ describe("Google save → cold process with encrypted temporary storage", () => 
       expect(process.env.GOOGLE_ADS_DEVELOPER_TOKEN).toBeUndefined();
       expect(process.env.GOOGLE_ADS_REFRESH_TOKEN).toBe("synthetic-old");
       expect(JSON.stringify(await res.json())).not.toContain("synthetic");
+      const get = await route.GET();
+      expect(get.status).toBe(503);
+      expect((await get.json()).provenance.storage).toBe("unreadable");
+      expect(() => store.effectiveGoogleEnv(file)).toThrow("Google credential storage/configuration unavailable");
     }
+  });
+  it("keeps legacy connected presence alias without claiming authentication", async () => {
+    await post({ refreshToken: "synthetic-refresh" });
+    const result = await (await route.GET()).json();
+    expect(result.connected).toEqual(result.configured);
+    expect(result.configured.refreshToken).toBe(true);
+    expect(result.provenance.auth).toBe("not-tested");
+    expect(JSON.stringify(result)).not.toContain("synthetic-refresh");
   });
   it("on atomic-write failure preserves both runtime and encrypted previous file", async () => {
     await post({ refreshToken: "synthetic-old" });
@@ -132,6 +144,9 @@ describe("Google save → cold process with encrypted temporary storage", () => 
     await post({ developerToken: "synthetic-added", customerIds: { MBI: "3456789012" } });
     expect(store.readGoogleCredentials(file)).toMatchObject({ refreshToken: "synthetic-oauth", customerIdMBC: "1234567890", customerIds: { MBI: "3456789012" } });
     expect(cold().effective).toBe(true);
+    await post({ customerIds: { MBC: "4567890123" } });
+    expect(store.readGoogleCredentials(file).customerIdMBC).toBe("4567890123");
+    expect(process.env.GOOGLE_ADS_CUSTOMER_ID_MBC).toBe("4567890123");
   });
   it("distinguishes missing storage, rejects object secrets, and redacts audit and errors", async () => {
     expect(cold()).toMatchObject({ storage: "missing", persisted: false, effective: false });

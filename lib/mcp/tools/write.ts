@@ -24,6 +24,9 @@ import { applyLaunch, applyLaunchUndo, planLaunchUndo } from "./launch"
 import type { McpContext } from "../auth"
 import { requireCo, run, ToolError } from "./kit"
 
+import { entityState, providerReadError } from "../readiness"
+import { ProposalClaims, claimProposalForApply } from "../proposal-claims"
+
 const W = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true } as const
 const PROPOSE = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true } as const
 const actorOf = (ctx: McpContext) => `${ctx.user.email || ctx.user.name} qua Claude (MCP)`
@@ -37,7 +40,11 @@ function requireWrite(ctx: McpContext, perm: PermissionKey = "can_edit") {
   if (!hasPermission(ctx.user.role, perm)) throw new ToolError(`Your AdsCommand role lacks permission "${perm}".`)
 }
 
-const err = (e: unknown) => { throw new ToolError(e instanceof Error ? e.message : String(e)) }
+const err = (e: unknown) => {
+  const sanitized = providerReadError(e)
+  if (sanitized.message.startsWith('{"code":"rate_limit"')) throw sanitized
+  throw new ToolError(e instanceof Error ? e.message : String(e))
+}
 
 async function propose(ctx: McpContext, p: Omit<Proposal, "id" | "createdAt" | "expiresAt" | "keyId" | "userId">) {
   const saved = await saveProposal({ ...p, keyId: ctx.key.id, userId: ctx.user.id })
@@ -73,6 +80,9 @@ export function registerWriteTools(server: McpServer, ctx: McpContext): void {
   }, run(ctx, "propose_campaign_status", async (a: { platform: "google" | "meta"; company?: string; id: string; action: "pause" | "enable"; level?: "campaign" | "adset" }) => {
     requireWrite(ctx)
     if (a.platform === "google") requireCo(ctx, a.company)
+    const observed = a.platform === "meta" && a.level === "adset"
+      ? await entityState(ctx, { platform: "meta", company: (await readMetaNodeState(ctx.user, a.id).catch(err)).company, entity: "adset", id: a.id })
+      : null
     const r = a.platform === "google"
       ? await setGoogleCampaignStatus(ctx.user, { company: a.company, campaignId: a.id, action: a.action === "pause" ? "PAUSE" : "ACTIVE", validateOnly: true }).catch(err)
       : await setMetaStatus(ctx.user, { id: a.id, action: a.action === "pause" ? "PAUSE" : "ACTIVATE", level: a.level === "adset" ? "adset" : undefined, validateOnly: true }).catch(err)
@@ -85,6 +95,7 @@ export function registerWriteTools(server: McpServer, ctx: McpContext): void {
       summary: {
         change: `${a.action === "pause" ? "Pause" : "Enable"} "${prev.name}"`, platform: a.platform, company,
         before: prev.status, after: r.newStatus,
+        ...(observed ? { account_id: observed.account_id, parent_id: observed.parent_id, campaign_id: observed.campaign_id, checkedAt: observed.checkedAt, source: observed.source, bindingLimitation: observed.bindingLimitation } : {}),
         spendImpact: a.action === "enable" ? `Starts spending again (current daily budget ${prev.dailyBudget || "set at ad set level"})` : "Stops spending until enabled again",
         dryRun: "passed", undo: "undo via propose_undo with the change id from get_change_history, or in AdsCommand → Actions & results",
       },
@@ -191,9 +202,41 @@ export function registerWriteTools(server: McpServer, ctx: McpContext): void {
     try { p = getProposalForApply(a.proposal_id, ctx.key.id) } catch (e) { throw new ToolError(e instanceof ProposalError ? e.message : String(e)) }
     const now = await fingerprintNow(ctx, p).catch(err)
     if (now !== p.fingerprint) throw new ToolError(`State changed since the dry run (was ${p.fingerprint}, now ${now}) — propose again`)
-    const result = await applyProposal(ctx, p).catch(err)
-    await markUsed(p.id, result)
-    return { applied: true, proposal_id: p.id, ...p.summary, result }
+    const claims = new ProposalClaims()
+    let receipt: ReturnType<typeof claimProposalForApply> | undefined
+    try {
+      receipt = claimProposalForApply(claims, {
+        proposal: p, keyId: ctx.key.id, userId: ctx.user.id,
+        readGates: () => {
+          requireWrite(ctx)
+          requireCo(ctx, p.company)
+          const settings = readSettings()
+          return { allowed: settings.writesEnabled, maxWritesPerDay: settings.maxWritesPerDay, legacyWritesToday: writesToday(ctx.key.id) }
+        },
+      })
+      const result = await applyProposal(ctx, p)
+      // Provider acceptance alone is not readback. Only supported status/budget
+      // actions can currently establish a verified result at this boundary.
+      let verified = false
+      if (p.kind === "status" || p.kind === "budget") {
+        const payload = p.payload as Record<string, unknown>
+        const state = payload.platform === "google"
+          ? await readGoogleCampaignState(String(payload.company), String(payload.id))
+          : await readMetaNodeState(ctx.user, String(payload.id))
+        const expected = p.kind === "status" ? (payload.action === "pause" ? "PAUSED" : "ACTIVE") : Number(payload.dailyBudget)
+        const observed = p.kind === "status" ? state.status : state.dailyBudget
+        verified = p.kind === "status"
+          ? String(observed === "ENABLED" ? "ACTIVE" : observed) === expected
+          : typeof observed === "number" && observed === expected
+      }
+      await markUsed(p.id, result)
+      claims.settle(receipt, verified ? "verified" : "unknown")
+      return { applied: verified ? true : null, submitted: true, verification: verified ? "readback_verified" : "needs_reconciliation", proposal_id: p.id, ...p.summary, result }
+    } catch (error) {
+      if (receipt) { try { claims.settle(receipt, "unknown") } catch { /* submitted/unknown remains non-replayable */ } }
+      if (receipt) throw new ToolError("Change outcome needs reconciliation; do not replay this proposal. Read current state and change history before any further action.")
+      throw error
+    } finally { claims.close() }
   }, { isWrite: (out) => !!(out as { applied?: boolean })?.applied }))
 }
 

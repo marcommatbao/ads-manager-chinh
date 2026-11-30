@@ -1,5 +1,21 @@
 // Khu "meta" (song ngữ GĐ2) — bản gốc tiếng Việt. Khoá dạng "meta.tên". Giữ NGUYÊN câu tiếng Việt đang hiển thị.
 export const meta = {
+  "meta.supervised.title": "Tạm dừng Meta có giám sát",
+  "meta.supervised.preflight": "Kiểm tra nhóm quảng cáo đã chọn",
+  "meta.supervised.approve": "Duyệt thay đổi cụ thể",
+  "meta.supervised.execute": "Gửi lệnh tạm dừng đã duyệt",
+  "meta.supervised.undo": "Hoàn tác lần tạm dừng đã xác minh",
+  "meta.supervised.reconcile": "Đọc và đối soát kết quả",
+  "meta.supervised.confirm": "Tôi xác nhận thay đổi cụ thể này.",
+  "meta.supervised.busy": "Đang kiểm tra…",
+  "meta.supervised.unavailable": "Chưa thể hoàn tất yêu cầu. Hãy tải lại và kiểm tra quyền truy cập.",
+  "meta.supervised.expiry": "Phê duyệt hết hạn",
+  "meta.supervised.warning": "Chức năng thực thi đang bị chặn cho đến khi xác minh độc lập chủ sở hữu tài khoản và cơ chế phối hợp an toàn mọi bên có quyền ghi.",
+  "meta.supervised.unauthorized": "Đăng nhập bằng tài khoản có quyền sửa chiến dịch của công ty này.",
+  "meta.supervised.mapping": "Kết quả so sánh chưa có liên kết công ty/tài khoản được xác minh độc lập. Chưa chọn mục tiêu có thể thực thi.",
+  "meta.supervised.dirty": "So sánh lại lựa chọn hiện tại trước khi xem xét tạm dừng.",
+  "meta.supervised.expired": "Phê duyệt đã hết hạn. Hãy kiểm tra lại lựa chọn.",
+
   // BA proposed: P2 evidence wording; pending business wording review.
   "meta.evidence.title": "Bằng chứng đo lường",
   "meta.evidence.boundary": "Chỉ đọc. Cấu hình không chứng minh thẻ đã bắn, gửi hoặc được nhận.",

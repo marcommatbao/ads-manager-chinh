@@ -12,6 +12,7 @@ import { deriveCta } from "./cta-engine";
 import { adaptForMeta, adaptForGoogle } from "./platform-adapter";
 import { runCompliance, getSensitiveTerms } from "./compliance";
 import { makeT, type TFunction } from "@/lib/i18n/translate";
+import { assessBriefDestination } from "./destination-evidence";
 
 function inferLandingPageType(url: string): string {
   if (/pricing|gia|bang-gia/i.test(url))  return "pricing";
@@ -20,21 +21,6 @@ function inferLandingPageType(url: string): string {
   return "product";
 }
 
-function inferLandingAlignment(
-  url: string,
-  productKey: string,
-): "good" | "mismatch" | "unknown" {
-  const knownDomains = ["matbao.net", "matbao.in", "sale.ai.vn"];
-  try {
-    const { hostname } = new URL(url);
-    if (!knownDomains.some(d => hostname.endsWith(d))) return "mismatch";
-    // Product in URL path? rough check
-    if (url.toLowerCase().includes(productKey.replace(/-/g, ""))) return "good";
-    return "unknown";
-  } catch {
-    return "unknown";
-  }
-}
 
 function buildValueProposition(
   usp: string,
@@ -93,8 +79,8 @@ export function buildBrief(input: BriefInput, t: TFunction = makeT("vi")): Creat
   const landingPageContext = landingPageUrl ? {
     url:              landingPageUrl,
     inferredPageType: inferLandingPageType(landingPageUrl),
-    alignment:        inferLandingAlignment(landingPageUrl, product),
-    notes: inferLandingAlignment(landingPageUrl, product) === "mismatch"
+    alignment:        assessBriefDestination(company, landingPageUrl, product).alignment,
+    notes: assessBriefDestination(company, landingPageUrl, product).alignment === "mismatch"
       ? t("libmeta.cb.landingMismatch")
       : undefined,
   } : undefined;

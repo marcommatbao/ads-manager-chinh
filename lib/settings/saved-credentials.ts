@@ -1,3 +1,4 @@
+import { applyGoogleSaved } from "./google-credentials"
 // ============================================================
 // Đợt 21 A4 — Nạp khoá đã dán ở Cài đặt → API Keys (data/*-settings.json) vào biến môi trường lúc khởi động.
 // ============================================================
@@ -7,7 +8,7 @@
 //      Mắt Bão không lộ vì Coolify đặt sẵn biến — biến môi trường được ưu tiên).
 //   2. google-settings.json lưu `customerIdMBC` (chữ hoa) nhưng lúc khởi động đọc `customerIdMbc` → mã khách hàng dán ở Cài đặt
 //      không bao giờ được nạp lại sau khởi động.
-// Quy tắc GIỮ NGUYÊN: biến môi trường đã có giá trị thì THẮNG (bản Mắt Bão không đổi). Giá trị không phải chuỗi → bỏ, không gán.
+// Non-Google providers remain env-first. Google settings are authoritative when present.
 
 import { decryptFields } from "@/lib/crypto/data-encryption"
 import { markFromSettings } from "./env-origin"
@@ -58,7 +59,12 @@ export function applySaved(files: Record<string, unknown>, env: Record<string, s
     env[name] = s; set.push(name)
     if (env === process.env) markFromSettings(name) // Đợt 24a: lưu lại ở Cài đặt sau đó được ghi đè ngay
   }
+  if (Object.prototype.hasOwnProperty.call(files, "google-settings.json")) {
+    try { set.push(...applyGoogleSaved(files["google-settings.json"], env, co => suffixOf(co) ?? co)) }
+    catch { console.warn("[startup] Google credential storage/configuration unavailable; bootstrap disabled") }
+  }
   for (const src of SAVED_SOURCES) {
+    if (src.file === "google-settings.json") continue
     const raw = files[src.file]
     if (!raw || typeof raw !== "object") continue
     let saved: Record<string, unknown>
@@ -66,6 +72,7 @@ export function applySaved(files: Record<string, unknown>, env: Record<string, s
     for (const [field, name] of Object.entries(src.map)) put(name, saved[field])
   }
   for (const p of PER_COMPANY) {
+    if (p.file === "google-settings.json") continue
     const raw = files[p.file] as Record<string, unknown> | undefined
     const m = raw?.[p.field]
     if (!m || typeof m !== "object") continue
@@ -88,7 +95,7 @@ export async function applySavedCredentials(): Promise<string[]> {
   const names = new Set([...SAVED_SOURCES.map((s) => s.file), ...PER_COMPANY.map((p) => p.file)])
   for (const f of names) {
     const p = path.resolve(process.cwd(), "data", f)
-    try { if (fs.existsSync(p)) files[f] = JSON.parse(fs.readFileSync(p, "utf8")) } catch (e) { console.warn(`[startup] ${f} không đọc được — bỏ qua:`, e instanceof Error ? e.message : e) }
+    try { files[f] = JSON.parse(fs.readFileSync(p, "utf8")) } catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") { files[f] = null; console.warn(`[startup] ${f} unavailable`) } }
   }
   return applySaved(files, process.env as Record<string, string | undefined>, (co) => companyDef(co)?.envSuffix ?? null)
 }

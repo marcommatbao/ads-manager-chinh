@@ -1,0 +1,55 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { NextRequest } from 'next/server';
+import { DiscoveryStore } from '@/lib/keyword-discovery/persistence';
+import { DiscoveryError } from '@/lib/keyword-discovery/schema';
+import { snapshot, context, complete } from './keyword-discovery-fixtures';
+const fake = vi.hoisted(() => ({ user: vi.fn(), authorize: vi.fn(), context: vi.fn(), binding: 'a'.repeat(64), store: null as unknown as DiscoveryStore }));
+vi.mock('@/lib/auth', () => ({ getCurrentUser: fake.user }));
+vi.mock('@/lib/keyword-discovery/access', () => ({ authorizeDiscovery: fake.authorize }));
+vi.mock('@/lib/keyword-discovery/context', () => ({ readContext: fake.context }));
+vi.mock('@/lib/keyword-discovery/provider', () => ({ readProvider: () => ({ customerId: '1234567890' }) }));
+vi.mock('@/lib/keyword-discovery/persistence', async original => ({ ...await original<typeof import('@/lib/keyword-discovery/persistence')>(), discoveryStore: new Proxy({}, { get: (_, key) => { const value = Reflect.get(fake.store, key); return typeof value === 'function' ? value.bind(fake.store) : value; } }) }));
+vi.mock('@/lib/settings/google-credentials', () => ({ effectiveGoogleEnv: () => ({ GOOGLE_ADS_CLIENT_ID: 'fixture-id', GOOGLE_ADS_CLIENT_SECRET: 'fixture-secret', GOOGLE_ADS_REFRESH_TOKEN: 'fixture-refresh' }) }));
+vi.mock('@/lib/connect/gateway', () => ({ gatewayConfig: () => null, gatewayHalfConfigured: () => false }));
+vi.mock('@/lib/google-ads-client', () => ({ GOOGLE_CUSTOMER_IDS: { MBC: '1234567890', MBI: '9999999999' } }));
+import { currentBinding } from '@/lib/keyword-discovery/sessions';
+import { GET, PATCH } from '@/app/api/google/keyword-discovery/[id]/route';
+import { GET as EXPORT } from '@/app/api/google/keyword-discovery/[id]/export/route';
+let dir: string; let id: string;
+const req = (query: string) => new NextRequest(`http://localhost/api/google/keyword-discovery/${id}?${query}`);
+const params = () => ({ params: Promise.resolve({ id }) });
+beforeEach(async () => {
+  vi.clearAllMocks(); dir = await mkdtemp(path.join(os.tmpdir(), 'discovery-route-')); fake.store = new DiscoveryStore(path.join(dir, 'sessions.json'));
+  fake.user.mockResolvedValue({ id: 'server-actor' }); fake.context.mockResolvedValue({ context, targeting: complete });
+  const s = await fake.store.create({ ...snapshot, candidates: [{ id: '1', text: '=FORMULA()', match: 'EXACT', state: 'exploration', sources: ['user_seed'], observed: null, historical: null, reasons: [] }] }, currentBinding('MBC'), 'server-actor', 'key'); id = s.id;
+});
+afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
+it('denies tenant before store lookup or provider verification', async () => {
+  const get = vi.spyOn(fake.store, 'get');
+  fake.authorize.mockImplementationOnce(() => { throw new DiscoveryError('FORBIDDEN', 403); });
+  expect((await GET(req('company=MBI'), params())).status).toBe(403);
+  expect(get).not.toHaveBeenCalled(); expect(fake.context).not.toHaveBeenCalled();
+  expect((await GET(req('company=MBI'), params())).status).toBe(404);
+  expect(fake.context).not.toHaveBeenCalled();
+});
+it('stores strict selected IDs under server actor, returns 409 on replay, exports immutable selected revision', async () => {
+  const patch = (body: object) => PATCH(new NextRequest(`http://localhost/api/${id}`, { method: 'PATCH', body: JSON.stringify(body) }), params());
+  expect((await patch({ company: 'MBC', expectedRevision: 1, selectedIds: ['1'], actor: 'forged' })).status).toBe(400);
+  const save = await patch({ company: 'MBC', expectedRevision: 1, selectedIds: ['1'] }); expect(save.status).toBe(200);
+  const stored = JSON.parse(await readFile(path.join(dir, 'sessions.json'), 'utf8')); expect(stored.sessions[0].revisions[1].actor).toBe('server-actor');
+  expect((await patch({ company: 'MBC', expectedRevision: 1, selectedIds: [] })).status).toBe(409);
+  expect((await EXPORT(req('company=MBC&revision=1'), params())).status).toBe(422);
+  const result = await EXPORT(req('company=MBC&revision=2'), params());
+  expect(result.status).toBe(200); expect(await result.text()).toContain('"\'=FORMULA()"');
+  expect(result.headers.get('Cache-Control')).toContain('no-store');
+  expect((await GET(req('company=MBC&revision=1'), params())).status).toBe(200);
+});
+it('never exports when current target access fails and never leaks connector errors', async () => {
+  await fake.store.select('MBC', id, currentBinding('MBC'), 1, ['1'], 'actor');
+  fake.context.mockRejectedValueOnce(new Error('secret-provider-response'));
+  const response = await EXPORT(req('company=MBC&revision=2'), params());
+  expect(response.status).toBe(503); expect(await response.text()).not.toContain('secret-provider');
+});

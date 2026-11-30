@@ -23,13 +23,14 @@
 //      if (access === "none") return 403;
 // ============================================================
 
-import type { Role } from "@/lib/permissions";
+import { canAccessRoute, type Role } from "@/lib/permissions";
 import type { SessionUser } from "@/lib/auth";
 import { companyToTenantId, tenantIdToCompany } from "@/lib/tenants/resolver";
 import type { TenantId } from "@/lib/tenants/types";
 import type { Capability, TenantAccessContext } from "./types";
 import { toBaseRole, capabilitiesForRole, settingsDomainAccess } from "./capabilities";
-import { isModuleEnabled } from "@/lib/modules/registry";
+import { isModuleEnabled, getModule } from "@/lib/modules/registry";
+import { readTenants } from "@/lib/tenants/registry";
 import { canAccessModuleRoute } from "@/lib/modules/resolver";
 import type { ModuleId } from "@/lib/modules/types";
 
@@ -93,7 +94,6 @@ export function canPerformAll(ctx: TenantAccessContext, caps: Capability[]): boo
 export function getAccessibleTenants(user: SessionUser): TenantId[] {
   if (user.role === "super_admin") {
     // super_admin can access all tenants — return from registry
-    const { readTenants } = require("@/lib/tenants/registry");
     return (readTenants() as Array<{ id: TenantId }>).map(t => t.id);
   }
   return (user.companies ?? [])
@@ -125,7 +125,6 @@ export function canAccessModule(
 
   // Also respect module's requiredRoles via resolver
   const role = user.role as Role;
-  const { getModule } = require("@/lib/modules/registry");
   const mod = getModule(moduleId, tenantId);
   if (!mod) return false;
   if (!mod.requiredRoles || mod.requiredRoles.length === 0) return true;
@@ -153,7 +152,6 @@ export function tenantAwareCanAccessRoute(
   if (moduleResult !== null) return moduleResult;
 
   // Fall back to existing ROUTE_PERMISSIONS logic
-  const { canAccessRoute } = require("@/lib/permissions");
   return canAccessRoute(role, pathname);
 }
 

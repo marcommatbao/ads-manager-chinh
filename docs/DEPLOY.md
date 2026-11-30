@@ -22,6 +22,11 @@ The 1,536 MB heap trial compiled successfully but ran out of heap during TypeScr
 
 Browser acceptance must use the completed production artifact, a separate runtime working directory and TEST-only data/auth keys. Do not copy or link the real `data/` into a browser fixture runtime. Stop the temporary server after the run; watchdog must be no longer than four hours. Provider fixtures are not evidence of live Google Ads connectivity.
 
+### Standalone artifact boundary
+
+`npm run build` now runs `scripts/sanitize-standalone.mjs` after Next build. It inspects and removes only generated standalone-root `.env`, `.env.*`, `data`, and `.claude`, refusing symlink targets or an unexpected artifact path. Source workspace `.env`/`data` and the canonical runtime volume are never targets. Keep `.dockerignore` exclusions as defense in depth. Direct `next build` bypasses this finalizer; run `node scripts/sanitize-standalone.mjs` and verify root absence before packaging. This root check is not a full recursive secret/content scan; security gate must still review runtime bundle/source tracing and build-time variables.
+
+
 ## Operate the existing application
 
 Use the existing application's controls in https://ops.matbao.ai. Start/redeploy the same app; do not run a new Compose stack in this workspace.

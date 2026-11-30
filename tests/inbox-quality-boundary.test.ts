@@ -69,6 +69,20 @@ it("existing build -> real store deduplicates repeated issues; health adds no li
   expect(mocks.snapshot).toHaveBeenCalledTimes(2)
   expect(mocks.send).not.toHaveBeenCalled()
 })
+it("GET retains authorized recommendation provenance from disk without provider IO", async () => {
+  const { withSourceObservation } = await import("@/lib/inbox/source-observation")
+  const source = { collectedAt: "2026-11-27T01:00:00Z", range: { from: "2026-11-01", to: "2026-11-26" }, errors: [] }
+  const make = (company: "MBC" | "MBI") => withSourceObservation([{ key: `${company}:search:fixture`, company, source: "search", kind: 3, title: "fixture", why: "fixture", money: null, moneyLabel: null, href: "/google-search", hrefLabel: "fixture", campaignIds: [company === "MBC" ? "123" : "PRIVATE"] }], "search_xray", source)[0]
+  store.saveSnapshot({ builtAt: "2026-11-28T00:00:00.000Z", items: [make("MBC"), make("MBI")], errors: [] })
+  const body = await (await route.GET()).json()
+  const row = body.items.find((item: { key: string }) => item.key === "MBC:search:fixture")
+  expect(row.sourceObservation.collectedAt).toBe("2026-11-27T01:00:00.000Z")
+  expect(row.sourceObservation.quality).toBe("unverified")
+  expect(row.sourceObservation.range).toEqual(source.range)
+  expect(JSON.stringify(body)).not.toMatch(/MBI|PRIVATE/)
+  expect(mocks.provider).not.toHaveBeenCalled()
+  expect(mocks.send).not.toHaveBeenCalled()
+})
 it("GET handles an absent snapshot and reevaluates stored connection issues without rewriting", async () => {
   const empty = await (await route.GET()).json()
   expect(empty.builtAt).toBeNull()

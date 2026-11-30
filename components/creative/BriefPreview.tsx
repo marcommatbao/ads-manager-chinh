@@ -63,7 +63,6 @@ function Row({ label, value }: { label: string; value: React.ReactNode }) {
 export function BriefPreview({ brief }: { brief: CreativeBrief }) {
   const t = useT();
   const intlLocale = useIntlLocale();
-  const hasWarns = brief.complianceNotes.some(n => n.severity === "warn");
 
   return (
     <div className="space-y-3">
@@ -101,6 +100,14 @@ export function BriefPreview({ brief }: { brief: CreativeBrief }) {
             </div>
           ))}
         </div>
+      )}
+
+      {brief.landingPageContext && (
+        <Section title={t("creative.destinationEvidence.title")} icon={<Globe className="h-3.5 w-3.5" />}>
+          <p className="break-all text-xs">{brief.landingPageContext.url}</p>
+          <p className="text-xs text-slate-600">{t(brief.landingPageContext.alignment === "mismatch" ? "creative.destinationEvidence.mismatch" : "creative.destinationEvidence.unknown")}</p>
+          <p className="text-xs text-slate-500">{t("creative.destinationEvidence.notChecked")}</p>
+        </Section>
       )}
 
       {/* Audience */}

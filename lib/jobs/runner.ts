@@ -19,6 +19,8 @@
 
 import { NextResponse } from "next/server";
 import crypto from "crypto";
+import { isSourceJob } from "./source-lease";
+import { startJobRun } from "./cron-guard";
 import { getJobControl, appendJobRun, updateJobRun } from "./store";
 import { getJobDescriptor } from "./registry";
 import type { JobId, JobRunStatus, JobRunRecord } from "./types";
@@ -45,6 +47,20 @@ export async function withJobTracing<T>(
   opts: JobTracingOpts = {},
 ): Promise<NextResponse | (T & { _job: { runId: string; jobId: JobId; durationMs: number } })> {
   const triggeredBy = opts.triggeredBy ?? "cron";
+  // Both APIs use exactly the same durable authority for the explicit source allowlist.
+  if (isSourceJob(jobId)) {
+    const guard = await startJobRun(jobId, triggeredBy);
+    if (guard.blocked) return guard.response;
+    let result: T;
+    try { result = await fn(); }
+    catch {
+      await guard.finish("failure");
+      throw new Error("SOURCE_HANDLER_FAILED");
+    }
+    const failed = !!result && typeof result === "object" && (result as Record<string, unknown>).success === false;
+    await guard.finish(failed ? "failure" : "success");
+    return { ...(result as object), _job: { runId: guard.runId, jobId, durationMs: Date.now() - guard.startMs } } as T & { _job: { runId: string; jobId: JobId; durationMs: number } };
+  }
   const desc        = getJobDescriptor(jobId);
   const control     = getJobControl(jobId);
 

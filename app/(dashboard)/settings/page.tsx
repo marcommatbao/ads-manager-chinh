@@ -223,7 +223,7 @@ function SettingsContent() {
         setStatus({
           ...data,
           ga4: searchParams.get("ga4_connected") === "true" || !!data.ga4,
-          google: searchParams.get("google_connected") === "true" || !!data.google,
+          google: !!data.google,
         });
         setGatewayMode(data.connectMode === "gateway");
       })
@@ -274,8 +274,8 @@ function SettingsContent() {
         loginCustomerId?: string;
         provenance?: GoogleCredentialProvenance;
       }) => {
+        setGoogleProvenance(data.provenance ?? null);
         if (data.ok) {
-          setGoogleProvenance(data.provenance ?? null);
           setValues((prev) => ({
             ...prev,
             ...(data.developerToken  ? { googleDeveloperToken: data.developerToken }   : {}),
@@ -603,7 +603,7 @@ function SettingsContent() {
                   className="ml-auto border-green-200 bg-green-50 text-xs text-green-700 font-semibold"
                 >
                   <span className="mr-1 h-1.5 w-1.5 rounded-full bg-green-500 inline-block" />
-                  {t("settings.connected")}
+                  {t(section.platform === "google" ? "settings.google.configuredUntested" : "settings.connected")}
                 </Badge>
               ) : (
                 <Badge
@@ -750,8 +750,7 @@ function SettingsContent() {
                     {t(googleProvenance.storage === "unreadable" ? "settings.google.storageUnreadable"
                       : googleProvenance.storage === "missing" ? "settings.google.storageMissing"
                       : "settings.google.storageReadable")}{" "}
-                    {t(googleProvenance.restartConflict ? "settings.google.envConflict"
-                      : googleProvenance.effective ? "settings.google.savedEffective" : "settings.google.savedInactive")}{" "}
+                    {t(googleProvenance.effective ? "settings.google.savedEffective" : "settings.google.savedInactive")}{" "}
                     {t("settings.google.sources", {
                       env: googleProvenance.fields.filter((f) => f.origin === "env").map((f) => f.field).join(", ") || "—",
                       settings: googleProvenance.fields.filter((f) => f.origin === "settings").map((f) => f.field).join(", ") || "—",

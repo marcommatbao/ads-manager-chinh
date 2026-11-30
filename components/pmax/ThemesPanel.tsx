@@ -26,6 +26,7 @@ import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter, DialogClose,
 } from "@/components/ui/dialog";
 import type { ThemeExecution, ThemeGroup } from "@/lib/pmax/themes";
+import { exportThemeReview } from "@/lib/pmax/theme-review-export";
 
 type Company = string;
 
@@ -286,6 +287,12 @@ export function ThemesPanel({ company, groups, maxThemes, history, canEdit, conf
           <Tags className="h-4 w-4" aria-hidden="true" /> {t("google.pmaxThemes.title")}
         </h3>
         <p className="mt-1 text-xs text-slate-500">{t("google.pmaxThemes.note")}</p>
+        <p className="mt-2 text-xs text-muted-foreground">{t("google.pmaxThemes.reviewCaveat")}</p>
+        <Button className="mt-2" variant="outline" type="button" disabled={!groups.length} onClick={() => {
+          const url = URL.createObjectURL(new Blob([exportThemeReview(company, groups)], { type: "text/csv;charset=utf-8" }));
+          const anchor = document.createElement("a"); anchor.href = url; anchor.download = "pmax-theme-review.csv"; anchor.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }}>{t("google.pmaxThemes.exportReview")}</Button>
       </div>
 
       {!canEdit && (

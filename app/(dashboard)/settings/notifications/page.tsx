@@ -1,5 +1,6 @@
 "use client";
 
+import { MonitoringControls, ReconciliationControls } from "./monitoring-controls";
 import { useState, useEffect } from "react";
 import {
   Card,
@@ -235,6 +236,8 @@ export default function NotificationsSettingsPage() {
 
   return (
     <div className="space-y-6 max-w-3xl">
+      <MonitoringControls />
+      <ReconciliationControls />
       {/* Info banner */}
       <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50/60 p-4">
         <Info className="mt-0.5 h-5 w-5 text-amber-500 shrink-0" />

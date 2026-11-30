@@ -1,3 +1,4 @@
+import { effectiveGoogleEnv } from "@/lib/settings/google-credentials";
 import { GoogleAdsApi, Customer } from "google-ads-api"
 import { companyDef, companyIds } from "@/lib/companies/registry"
 import { gatewayEnabled, getGatewayToken } from "@/lib/connect/gateway"
@@ -14,11 +15,11 @@ export function googleAdsApi(): GoogleAdsApi { return getClient() }
 // ĐO THẬT 12/10: KHÔNG gửi header → 200; gửi header RỖNG → 400 "developer-token parameter is missing".
 // ⇒ thiếu token phải truyền `undefined` (thư viện bỏ header), TUYỆT ĐỐI không truyền "". Mọi chỗ dùng hàm này.
 export function googleDevToken(): string | undefined {
-  return (process.env.GOOGLE_ADS_DEVELOPER_TOKEN ?? "").trim() || undefined
+  return (effectiveGoogleEnv().GOOGLE_ADS_DEVELOPER_TOKEN ?? "").trim() || undefined
 }
 
 function getClient(): GoogleAdsApi {
-  const id = process.env.GOOGLE_ADS_CLIENT_ID ?? "", secret = process.env.GOOGLE_ADS_CLIENT_SECRET ?? "", dev = googleDevToken()
+  const id = effectiveGoogleEnv().GOOGLE_ADS_CLIENT_ID ?? "", secret = effectiveGoogleEnv().GOOGLE_ADS_CLIENT_SECRET ?? "", dev = googleDevToken()
   const key = `${id}\u0000${secret}\u0000${dev ?? ""}`
   // Kiểu của thư viện khai developer_token: string nhưng thư viện chạy đúng với undefined (bỏ header) — xem googleDevToken.
   if (!cached || cached.key !== key) cached = { key, api: new GoogleAdsApi({ client_id: id, client_secret: secret, developer_token: dev as string }) }
@@ -31,7 +32,7 @@ const customerIdOf = (company: string): string => {
   // Chế độ cổng: tài khoản khách đã chọn ở Cài đặt → Kết nối Google Ads (data/connect.json), không qua biến môi trường.
   if (gatewayEnabled()) return gatewayCustomerIdFor(company) as string
   const suf = companyDef(company)?.envSuffix ?? company
-  return process.env[`GOOGLE_ADS_CUSTOMER_ID_${suf}`] as string
+  return effectiveGoogleEnv(undefined, co => companyDef(co)?.envSuffix ?? co)[`GOOGLE_ADS_CUSTOMER_ID_${suf}`] as string
 }
 export const GOOGLE_CUSTOMER_IDS: Record<string, string> = new Proxy({} as Record<string, string>, {
   get: (_t, k) => (typeof k === "string" && companyIds().includes(k) ? customerIdOf(k) : undefined),
@@ -62,8 +63,8 @@ export function getGoogleAdsCustomer(company: string): Customer {
   }
   return getClient().Customer({
     customer_id:      GOOGLE_CUSTOMER_IDS[company],
-    refresh_token:    process.env.GOOGLE_ADS_REFRESH_TOKEN!,
-    login_customer_id: process.env.GOOGLE_ADS_LOGIN_CUSTOMER_ID,
+    refresh_token:    effectiveGoogleEnv().GOOGLE_ADS_REFRESH_TOKEN!,
+    login_customer_id: effectiveGoogleEnv().GOOGLE_ADS_LOGIN_CUSTOMER_ID,
   })
 }
 

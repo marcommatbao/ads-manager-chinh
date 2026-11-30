@@ -10,6 +10,7 @@
 // → ghi → Hoàn tác như phần còn lại của app (xem components/GoogleAutomationTab.tsx).
 // ============================================================
 
+import { KeywordDiscoveryPanel } from "@/components/search/KeywordDiscoveryPanel";
 import { useState } from "react";
 import useSWR from "swr";
 import { Play, Pause, Loader2, RefreshCw, Ban, Plus } from "lucide-react";
@@ -59,7 +60,7 @@ export function SearchTermsTab({ company }: { company: Company }) {
   const t = useT();
   const intl = useIntlLocale();
   const vnd = (n: number) => fmtVnd(n, intl);
-  const now = new Date();
+  const [now] = useState(() => new Date());
   const [from, setFrom] = useState(ymd(new Date(now.getTime() - 29 * 86400000)));
   const [to, setTo] = useState(ymd(now));
 
@@ -379,6 +380,7 @@ export function SearchTermsTab({ company }: { company: Company }) {
 
   return (
     <div className="space-y-5">
+      <KeywordDiscoveryPanel company={company} from={from} to={to} campaigns={allSearch} />
       <div className="flex items-start justify-between gap-4 flex-wrap">
         <p className="text-sm text-slate-500 max-w-2xl">
           {rich(t("google.searchTerms.intro", { from, to }))}
@@ -388,8 +390,8 @@ export function SearchTermsTab({ company }: { company: Company }) {
               lịch chọn tay mỗi lần thì không ai đổi kỳ nữa. */}
           <div className="flex rounded-lg border border-slate-200 overflow-hidden">
             {([[7, t("google.searchTerms.range7")], [30, t("google.searchTerms.range30")], [90, t("google.searchTerms.range90")]] as const).map(([d, label]) => {
-              const f = ymd(new Date(Date.now() - (d - 1) * 86400000));
-              const active = from === f && to === ymd(new Date());
+              const f = ymd(new Date(now.getTime() - (d - 1) * 86400000));
+              const active = from === f && to === ymd(now);
               return (
                 <button key={d} onClick={() => { setFrom(f); setTo(ymd(new Date())); }}
                   className={cn("px-2.5 py-1.5 text-xs font-semibold transition-colors",

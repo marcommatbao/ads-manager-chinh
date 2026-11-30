@@ -1,3 +1,4 @@
+import { readMonitoringConfig } from "@/lib/settings/report-monitoring"
 // ============================================================
 // Đợt 15c — Báo cáo quản lý tuần (team Ads)
 // ============================================================
@@ -6,6 +7,8 @@
 // composeWeeklyReport là hàm THUẦN nhận số đã đọc sẵn; gatherWeeklyInput đọc số thật.
 
 import fs from "fs"
+import type { WeeklyDeliveryView } from "./weekly-delivery"
+import type { ReportObservation, SourceHeartbeat } from "./observation"
 import path from "path"
 import { writeFileAtomicSync } from "@/lib/fs-atomic"
 import { withFileLock } from "@/lib/file-lock"
@@ -20,6 +23,8 @@ export interface WeekMoney {
 }
 export interface WeeklyInput {
   weekKey: string; from: string; to: string; label: string
+  monitoring?: SourceHeartbeat[] | null
+  observations?: ReportObservation[] | null
   /** [0] = tuần báo cáo, [1..4] = 4 tuần trước (có thể thiếu). */
   weeks: WeekMoney[]
   numbersCheck: { at: string; ok: number; lech: { company: Company; name: string; diff: number | null }[]; loi: number } | null
@@ -34,7 +39,7 @@ export interface WeeklyInput {
 
 export interface ReportRow { label: string; value: string; note?: string; tone?: "good" | "bad" | "warn" }
 export interface ReportSection { title: string; rows: ReportRow[] }
-export interface WeeklyReport { weekKey: string; label: string; builtAt: string; sections: ReportSection[]; facts: { title: string; value: string }[]; level: "good" | "warning" | "danger"; errors: string[] }
+export interface WeeklyReport { observations?: ReportObservation[] | null; monitoring?: SourceHeartbeat[] | null; delivery?: WeeklyDeliveryView; weekKey: string; label: string; builtAt: string; sections: ReportSection[]; facts: { title: string; value: string }[]; level: "good" | "warning" | "danger"; errors: string[] }
 
 const vnd = (n: number) => `₫${Math.round(n).toLocaleString("vi-VN")}`
 const nf = (n: number) => Math.round(n).toLocaleString("vi-VN")
@@ -133,7 +138,7 @@ export function composeWeeklyReport(x: WeeklyInput, now = new Date(), tr: TFunct
   if (x.experiments.length) facts.push({ title: tr("libcase.r.wk2.32"), value: x.experiments.map((e) => tr("libcase.r.wk2.33", { v1: e.label, v2: Math.min(e.week, e.weeks), v3: e.weeks })).join(" · ") })
 
   if (x.errors.length) worse("warning")
-  return { weekKey: x.weekKey, label: x.label, builtAt: now.toISOString(), sections, facts, level, errors: x.errors }
+  return { ...(x.observations !== undefined ? { observations: x.observations } : {}), ...(x.monitoring !== undefined ? { monitoring: x.monitoring } : {}), weekKey: x.weekKey, label: x.label, builtAt: now.toISOString(), sections, facts, level, errors: x.errors }
 }
 
 // ── Tuần báo cáo = tuần TRỌN gần nhất (thứ Hai → Chủ nhật, giờ VN) ──
@@ -158,7 +163,7 @@ export function readWeeklyHistory(): Store { try { return JSON.parse(fs.readFile
 export async function saveWeekly(r: WeeklyReport, sent?: Store[string]["sent"]): Promise<void> {
   await withFileLock(FILE, async () => {
     const all = readWeeklyHistory()
-    all[r.weekKey] = { ...r, ...(sent ? { sent } : all[r.weekKey]?.sent ? { sent: all[r.weekKey].sent } : {}) }
+    all[r.weekKey] = { ...(all[r.weekKey]?.delivery ? { delivery: all[r.weekKey].delivery } : {}), ...r, ...(sent ? { sent } : all[r.weekKey]?.sent ? { sent: all[r.weekKey].sent } : {}) }
     const keep = Object.keys(all).sort().slice(-KEEP)
     fs.mkdirSync(path.dirname(FILE), { recursive: true })
     writeFileAtomicSync(FILE, JSON.stringify(Object.fromEntries(keep.map((k) => [k, all[k]]))))
@@ -264,28 +269,72 @@ export async function gatherWeeklyInput(now = new Date()): Promise<WeeklyInput> 
     })
   }, [])
 
-  return { ...wk, weeks, numbersCheck, leadFlows, writes, outcomes, inbox, experiments, realOrders, errors }
+  const monitoringEnabled = readMonitoringConfig().monitoringEnabled
+  const observations = monitoringEnabled ? await safe("Quan sát đã lưu", async () => {
+    const { readOutcomes } = await import("@/lib/writes/job")
+    const { readFeedFile } = await import("@/lib/writes/feed")
+    const { reportObservations } = await import("./observation")
+    return reportObservations(readOutcomes(), readFeedFile(), companyIds(), wk.from, wk.to)
+  }, null) : undefined
+  const monitoring = monitoringEnabled ? await safe("Trạng thái job", async () => {
+    const { readReportMonitoring } = await import("./observation")
+    return readReportMonitoring(now)
+  }, null) : undefined
+  return { ...wk, weeks, numbersCheck, leadFlows, writes, outcomes, inbox, experiments, realOrders, errors, ...(observations !== undefined ? { observations } : {}), ...(monitoring !== undefined ? { monitoring } : {}) }
 }
 
 export const WEEKLY_WEBHOOK_HINT = "Báo cáo tuần KHÔNG gửi Teams vì thiếu biến TEAMS_WEBHOOK_ADS (webhook kênh team Ads). Báo cáo vẫn lưu ở trang Báo cáo tuần."
 
 /** Dựng + lưu + gửi. send=false: chỉ dựng lại (nút trên trang). */
-export async function runWeeklyReport(now = new Date(), opts: { send?: boolean } = {}): Promise<WeeklyReport & { sent?: { sent: boolean; notConfigured?: boolean; error?: string } }> {
-  const input = await gatherWeeklyInput(now)
+export async function runWeeklyReport(now = new Date(), opts: { send?: boolean } = {}, gather = gatherWeeklyInput): Promise<WeeklyReport & { sent?: { sent: boolean; notConfigured?: boolean; error?: string } }> {
+  const input = await gather(now)
   const report = composeWeeklyReport(input, now)
   const withMoney = { ...report, money: input.weeks[0], input } as WeeklyReport
   if (opts.send === false) { await saveWeekly(withMoney); return report }
-  const { sendTeamsAlert } = await import("@/lib/teams-alert")
-  const base = process.env.NEXTAUTH_URL ?? ""
-  const res = await sendTeamsAlert({
-    title: `📊 Báo cáo tuần Ads — ${report.label}`, level: report.level === "good" ? "good" : report.level === "danger" ? "danger" : "warning",
-    facts: [...report.facts, ...(report.errors.length ? [{ title: "Không đọc được", value: report.errors.join(" · ").slice(0, 400) }] : [])],
-    action: `Chi tiết từng dòng: ${base}/bao-cao-tuan?week=${report.weekKey}`,
-    webhookUrl: process.env.TEAMS_WEBHOOK_ADS ?? "", setupHint: WEEKLY_WEBHOOK_HINT,
+  return withFileLock(`${FILE}.delivery`, async () => {
+  // Migration is explicit; corrupt config aborts instead of reviving legacy sends.
+  const config = readMonitoringConfig()
+  if (config.deliveryMode !== "durable") {
+    {
+      const prior = readWeeklyHistory()[report.weekKey]
+      // Retain attempts, including ambiguous ones, across mode changes/restarts.
+      if (prior?.sent || prior?.delivery) { await saveWeekly(withMoney); return { ...report, sent: prior.sent } }
+      const { DeliveryLedger, deliveryHash } = await import("@/lib/jobs/delivery-ledger")
+      const ledger = new DeliveryLedger()
+      try {
+      // Shared scope/key prevents duplicate legacy claims across processes.
+      const scope = deliveryHash("weekly_legacy")
+      const id = ledger.enqueue({ key: deliveryHash(report.weekKey), scope, destination: deliveryHash("legacy_migration"), scheduledAt: now.getTime() })
+      const token = ledger.claim(id, scope, Date.now())
+      if (!token) return report
+      await saveWeekly(withMoney, { at: now.toISOString(), sent: false, error: "legacy_attempt_uncertain" })
+      const { sendTeamsAlert } = await import("@/lib/teams-alert")
+      const latest = readMonitoringConfig()
+      if (latest.deliveryMode === "durable") return report
+      const res = await sendTeamsAlert({
+        title: `📊 Báo cáo tuần Ads — ${report.label}`, level: report.level === "good" ? "good" : report.level === "danger" ? "danger" : "warning",
+        facts: report.facts,
+        action: `Chi tiết từng dòng: ${process.env.NEXTAUTH_URL ?? ""}/bao-cao-tuan?week=${report.weekKey}`,
+        webhookUrl: process.env.TEAMS_WEBHOOK_ADS ?? "", setupHint: WEEKLY_WEBHOOK_HINT,
+      })
+      const sent = { at: now.toISOString(), sent: res.sent, ...(res.notConfigured ? { notConfigured: true } : {}), ...(!res.sent && !res.notConfigured ? { error: "legacy_delivery_unconfirmed" } : {}) }
+      ledger.finish(id, token, res.sent ? "delivered" : "uncertain", Date.now())
+      await saveWeekly(withMoney, sent)
+      return { ...report, sent }
+      } finally { ledger.close() }
+    }
+  }
+  // Existing legacy attempts must not be resent after migration.
+  if (readWeeklyHistory()[report.weekKey]?.sent && !readWeeklyHistory()[report.weekKey]?.delivery) { await saveWeekly(withMoney); return report }
+  await saveWeekly(withMoney)
+  const { deliverWeeklyNotice } = await import("./weekly-delivery")
+  const delivery = await deliverWeeklyNotice(report.weekKey, companyIds(), now.getTime())
+  const sent = { at: now.toISOString(), sent: delivery.status === "delivered",
+    ...(delivery.status === "not_configured" ? { notConfigured: true } : {}),
+    ...(["delivered", "not_configured"].includes(delivery.status) ? {} : { error: `delivery_${delivery.status}` }) }
+  await saveWeekly({ ...withMoney, delivery }, sent)
+  return { ...report, delivery, sent }
   })
-  const sent = { at: now.toISOString(), sent: res.sent, ...(res.notConfigured ? { notConfigured: true } : {}), ...(res.error && !res.notConfigured ? { error: res.error } : {}) }
-  await saveWeekly(withMoney, sent)
-  return { ...report, sent }
 }
 
 /** Bản theo ngôn ngữ của một báo cáo đã lưu: dựng lại từ số liệu gốc (`input`, lưu kèm từ nay). Báo cáo cũ chưa có `input` giữ nguyên tiếng Việt.

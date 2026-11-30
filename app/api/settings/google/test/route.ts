@@ -1,3 +1,6 @@
+import { companyIds } from "@/lib/companies";
+import { envSuffix } from "@/lib/settings/company-ids";
+import { effectiveGoogleEnv } from "@/lib/settings/google-credentials";
 // GET /api/settings/google/test — verify Google Ads credentials are working
 import { isMaskedPlaceholder } from "@/lib/settings/validators/credentials";
 import { NextRequest, NextResponse } from "next/server";
@@ -24,14 +27,18 @@ async function run(request: NextRequest, p: ParamGet) {
   const credGuard = guardViewCredentials(user);
   if (credGuard) return credGuard;
 
+  let effective;
+  try { effective = effectiveGoogleEnv(); }
+  catch { return NextResponse.json({ ok: false, error: "Google credential storage/configuration unavailable" }, { status: 503 }); }
+
   // 12/10: không còn bắt buộc (Google bỏ từ 09/2026). Rỗng → undefined để thư viện KHÔNG gửi header (header rỗng bị Google từ chối 400).
   const developerToken = p("developerToken") || googleDevToken();
-  const clientId       = p("clientId")       || process.env.GOOGLE_ADS_CLIENT_ID;
-  const clientSecret   = p("clientSecret")   || process.env.GOOGLE_ADS_CLIENT_SECRET;
-  const refreshToken   = p("refreshToken")   || process.env.GOOGLE_ADS_REFRESH_TOKEN;
-  const customerIdMBC  = p("customerIdMBC")  || process.env.GOOGLE_ADS_CUSTOMER_ID_MBC;
-  const customerIdMBI  = p("customerIdMBI")  || process.env.GOOGLE_ADS_CUSTOMER_ID_MBI;
-  const loginCustomerId = p("loginCustomerId") || process.env.GOOGLE_ADS_LOGIN_CUSTOMER_ID;
+  const clientId       = p("clientId")       || effective.GOOGLE_ADS_CLIENT_ID;
+  const clientSecret   = p("clientSecret")   || effective.GOOGLE_ADS_CLIENT_SECRET;
+  const refreshToken   = p("refreshToken")   || effective.GOOGLE_ADS_REFRESH_TOKEN;
+  const customerIdMBC  = p("customerIdMBC")  || effective.GOOGLE_ADS_CUSTOMER_ID_MBC;
+  const customerIdMBI  = p("customerIdMBI")  || effective.GOOGLE_ADS_CUSTOMER_ID_MBI;
+  const loginCustomerId = p("loginCustomerId") || effective.GOOGLE_ADS_LOGIN_CUSTOMER_ID;
 
   if (!clientId || !clientSecret || !refreshToken) {
     return NextResponse.json({
@@ -40,7 +47,9 @@ async function run(request: NextRequest, p: ParamGet) {
     });
   }
 
-  const customerIds = [customerIdMBC, customerIdMBI].filter(Boolean) as string[];
+  const customerIds = [...new Set([customerIdMBC, customerIdMBI,
+    ...companyIds().filter(co => !["MBC", "MBI"].includes(co)).map(co => effective[`GOOGLE_ADS_CUSTOMER_ID_${envSuffix(co)}`])
+  ].filter(Boolean))] as string[];
   if (customerIds.length === 0) {
     return NextResponse.json({ ok: false, error: "Cần ít nhất một mã khách hàng Google Ads" });
   }

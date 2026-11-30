@@ -25,6 +25,7 @@ import { getJson, ApiError } from "@/components/case/api";
 import { useToast } from "@/components/Toast";
 import { QualityActionBrief } from "@/components/inbox/QualityActionBrief";
 import { SourceEvidence } from "@/components/inbox/SourceEvidence";
+import { RecommendationSource } from "@/components/inbox/RecommendationSource";
 import type { InboxKind, InboxSource } from "@/lib/inbox/build";
 import type { InboxStatus, InboxView } from "@/lib/inbox/store";
 import type { Company } from "@/lib/case/types";
@@ -413,6 +414,7 @@ function ItemCard({
           {item.evidence && (
             <SourceEvidence reference={item.evidenceRef} evidence={item.evidence} href={item.href} hrefLabel={item.hrefLabel} t={t} />
           )}
+          {item.sourceObservation && <RecommendationSource observation={item.sourceObservation} t={t} />}
           {item.resurfaced && (
             <div className="flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-xs text-amber-700">
               <span aria-hidden="true">↺</span> {item.resurfaced}

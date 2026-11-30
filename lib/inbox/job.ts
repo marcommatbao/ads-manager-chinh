@@ -24,6 +24,7 @@ import { readSnapshot, saveSnapshot, readStates, viewItems, isOpen, type InboxSn
 import { fromGoogleHealth, fromSourceErrors } from "./evidence"
 import { snapshotAllConnectors } from "@/lib/connectors/engine"
 import { companyIds } from "@/lib/companies"
+import { withSourceObservation } from "./source-observation"
 
 // Đợt 21 A6: đọc danh sách công ty LÚC CHẠY (trình thiết lập đổi data/companies.json không cần khởi động lại).
 export const ADS_WEBHOOK_HINT = "Top 5 buổi sáng đang KHÔNG gửi vì thiếu biến TEAMS_WEBHOOK_ADS (webhook kênh Teams của team Ads). Việc vẫn hiện ở trang Việc hôm nay."
@@ -45,9 +46,9 @@ export async function buildInbox(now = new Date()): Promise<InboxSnapshot> {
       const sx = await searchXray(co, r)
       const { allSplits, splitTargets } = await import("@/lib/search/split")
       const splits = activeSplitsBySource(allSplits().filter((x) => x.company === co), now)
-      return fromSearch(co, recommendSearch(sx, proposeSearch(sx, await readSearchNegatives(co), lexiconFor(co), new Set(splits.keys()), splits.size ? await splitTargets(co) : new Map()), splits), Object.fromEntries(sx.campaigns.map((c) => [c.id, c.name])))
+      return withSourceObservation(fromSearch(co, recommendSearch(sx, proposeSearch(sx, await readSearchNegatives(co), lexiconFor(co), new Set(splits.keys()), splits.size ? await splitTargets(co) : new Map()), splits), Object.fromEntries(sx.campaigns.map((c) => [c.id, c.name]))), "search_xray", sx)
     })
-    await run(co, "meta", async () => { const mx = await metaXray(co, r); return fromMeta(co, mx, recommendMeta(mx)) })
+    await run(co, "meta", async () => { const mx = await metaXray(co, r); return withSourceObservation(fromMeta(co, mx, recommendMeta(mx)), "meta_xray", mx) })
   }
   await run("ALL", "health", async () => fromHealth((await healthOverview(COMPANIES)).fixes))
   await run("ALL", "case", async () => fromBoard(caseBoard(COMPANIES, now.getTime())))

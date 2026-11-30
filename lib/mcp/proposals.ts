@@ -37,7 +37,36 @@ export interface Proposal {
 }
 
 const FILE = () => path.join(/*turbopackIgnore: true*/ process.cwd(), "data", "mcp-proposals.json")
-const read = (): Proposal[] => { try { return (JSON.parse(fs.readFileSync(FILE(), "utf8")) as { proposals: Proposal[] }).proposals } catch { return [] } }
+const read = (): Proposal[] => {
+  let raw: string
+  try { raw = fs.readFileSync(FILE(), "utf8") }
+  catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return []; throw new ProposalError("Proposal store unavailable") }
+  try {
+    const value = JSON.parse(raw)
+    if (!value || !Array.isArray(value.proposals)) throw new Error()
+    const ids = new Set<string>()
+    for (const p of value.proposals) {
+      validateProposal(p)
+      if (ids.has(p.id)) throw new Error()
+      ids.add(p.id)
+    }
+    return value.proposals
+  } catch { throw new ProposalError("Proposal store corrupt — refusing read or overwrite") }
+}
+
+/** Legacy JSON remains readable; malformed lifecycle metadata never becomes an unused approval. */
+export function validateProposal(p: Proposal): void {
+  if (!p || typeof p !== "object" ||
+      [p.id, p.keyId, p.userId, p.kind, p.company, p.target, p.fingerprint].some(v => typeof v !== "string" || !v) ||
+      !p.payload || typeof p.payload !== "object" || Array.isArray(p.payload) ||
+      !p.summary || typeof p.summary !== "object" || Array.isArray(p.summary) ||
+      !validDate(p.createdAt) || !validDate(p.expiresAt) || Date.parse(p.expiresAt) <= Date.parse(p.createdAt) ||
+      (Object.hasOwn(p, "usedAt") && (!validDate(p.usedAt) || Date.parse(p.usedAt!) < Date.parse(p.createdAt))) ||
+      (Object.hasOwn(p, "status") && (p as Proposal & { status?: unknown }).status !== "pending")) {
+    throw new ProposalError("Malformed proposal lifecycle or payload")
+  }
+}
+const validDate = (v: unknown): v is string => typeof v === "string" && Number.isFinite(Date.parse(v)) && new Date(v).toISOString() === v
 
 async function mutate<T>(fn: (list: Proposal[]) => T): Promise<T> {
   return withFileLock(FILE(), async () => {
@@ -52,6 +81,7 @@ async function mutate<T>(fn: (list: Proposal[]) => T): Promise<T> {
 
 export async function saveProposal(p: Omit<Proposal, "id" | "createdAt" | "expiresAt">, now = Date.now()): Promise<Proposal> {
   const full: Proposal = { ...p, id: `prop_${crypto.randomBytes(9).toString("base64url")}`, createdAt: new Date(now).toISOString(), expiresAt: new Date(now + PROPOSAL_TTL_MS).toISOString() }
+  validateProposal(full)
   await mutate((list) => { list.push(full) })
   return full
 }
@@ -60,11 +90,13 @@ export async function saveProposal(p: Omit<Proposal, "id" | "createdAt" | "expir
 export function getProposalForApply(id: string, keyId: string, now = Date.now()): Proposal {
   const p = read().find((x) => x.id === id)
   if (!p || p.keyId !== keyId) throw new ProposalError("Proposal not found for this key — call the propose_* tool again")
+  if (!Number.isSafeInteger(now) || now < 0) throw new ProposalError("Invalid proposal clock")
   if (p.usedAt) throw new ProposalError("This proposal was already applied")
   if (Date.parse(p.expiresAt) <= now) throw new ProposalError("Proposal expired (15 minutes) — call the propose_* tool again so the dry run reflects current state")
   return p
 }
 
+/** JSON compatibility projection only. Durable claim authority lives in proposal-claims. */
 export async function markUsed(id: string, result: unknown): Promise<void> {
   await mutate((list) => { const p = list.find((x) => x.id === id); if (p) { p.usedAt = new Date().toISOString(); p.result = result } })
 }

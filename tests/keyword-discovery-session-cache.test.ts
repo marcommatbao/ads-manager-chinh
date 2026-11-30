@@ -1,0 +1,34 @@
+import { beforeEach, afterEach, expect, it, vi } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+const fake = vi.hoisted(() => ({ context: vi.fn() }));
+vi.mock('@/lib/keyword-discovery/context', () => ({ readContext: fake.context }));
+import { createSession } from '@/lib/keyword-discovery/sessions';
+import { DiscoveryStore } from '@/lib/keyword-discovery/persistence';
+import { DiscoveryError } from '@/lib/keyword-discovery/schema';
+import { context, input, snapshot, complete } from './keyword-discovery-fixtures';
+let dir: string;
+beforeEach(async () => { dir = await mkdtemp(path.join(os.tmpdir(), 'discovery-cache-')); fake.context.mockReset().mockResolvedValue({ context, targeting: complete }); });
+afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
+it('cache hits still verify current target, create independent selection and preserve source read time', async () => {
+  const store = new DiscoveryStore(path.join(dir, 'sessions.json'), () => Date.parse(snapshot.readAt) + 1000);
+  const collect = vi.fn().mockResolvedValue(snapshot);
+  const deps = { store, provider: { customerId: context.customerId, query: vi.fn(), ideas: vi.fn() }, binding: () => 'a'.repeat(64), collect };
+  const a = await createSession(input, 'server-actor', deps);
+  const b = await createSession(input, 'server-actor', deps);
+  expect(a.id).not.toBe(b.id); expect(b.selectedIds).toEqual([]); expect(b.snapshot.readAt).toBe(snapshot.readAt);
+  expect(collect).toHaveBeenCalledTimes(1); expect(fake.context).toHaveBeenCalledTimes(2);
+  fake.context.mockRejectedValueOnce(new DiscoveryError('TARGET_NOT_FOUND', 404));
+  await expect(createSession(input, 'server-actor', deps)).rejects.toMatchObject({ code: 'TARGET_NOT_FOUND' });
+  expect(collect).toHaveBeenCalledTimes(1);
+  fake.context.mockResolvedValueOnce({ context: { ...context, languages: ['languageConstants/1000'] }, targeting: complete });
+  await createSession(input, 'server-actor', deps);
+  expect(collect).toHaveBeenCalledTimes(2);
+});
+it('rejects binding changes during collection without saving the new snapshot', async () => {
+  const store = new DiscoveryStore(path.join(dir, 'sessions.json'));
+  let binding = 'a'.repeat(64);
+  await expect(createSession(input, 'actor', { store, provider: { customerId: context.customerId, query: vi.fn(), ideas: vi.fn() }, binding: () => binding, collect: vi.fn().mockImplementation(async () => { binding = 'b'.repeat(64); return snapshot; }) })).rejects.toMatchObject({ code: 'BINDING_CHANGED' });
+  expect(await store.list('MBC', binding)).toEqual([]);
+});

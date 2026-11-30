@@ -1,3 +1,4 @@
+import { effectiveGoogleEnv } from "@/lib/settings/google-credentials";
 // GET /api/google/callback — OAuth2 callback: exchange code → tokens → persist
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
@@ -71,8 +72,11 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  const clientId = process.env.GOOGLE_ADS_CLIENT_ID;
-  const clientSecret = process.env.GOOGLE_ADS_CLIENT_SECRET;
+  let effective;
+  try { effective = effectiveGoogleEnv(SETTINGS_PATH, envSuffix); }
+  catch { return failRedirect("credentials_persist_failed"); }
+  const clientId = effective.GOOGLE_ADS_CLIENT_ID;
+  const clientSecret = effective.GOOGLE_ADS_CLIENT_SECRET;
 
   if (!clientId || !clientSecret) return failRedirect("missing_credentials");
 

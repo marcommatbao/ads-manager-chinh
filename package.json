@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "next build && node scripts/sanitize-standalone.mjs",
     "start": "next start",
     "lint": "eslint && node scripts/check-gaql-dates.mjs",
     "check:gaql": "node scripts/check-gaql-dates.mjs",

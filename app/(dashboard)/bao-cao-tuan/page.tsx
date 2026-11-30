@@ -45,6 +45,16 @@ function WeeklyReportPage() {
   const r = data?.report;
   return (
     <div className="mx-auto max-w-5xl space-y-5 p-6">
+      {r && <section className="space-y-3 rounded-xl border bg-card p-4" aria-label={t("libcase.r.r3.evidenceTitle")}>
+        <h2 className="font-semibold">{t("libcase.r.r3.evidenceTitle")}</h2>
+        <p className="text-sm">{r.delivery ? `${t(`libcase.r.r3.${r.delivery.mode}`)} · ${t(`libcase.r.r3.${r.delivery.status}`)} · ${t("libcase.r.r3.attempts")}: ${r.delivery.attempts}` : t("libcase.r.r3.noDelivery")}</p>
+        {r.delivery && <dl className="text-sm">{(["scheduledAt", "startedAt", "deliveredAt", "nextAttemptAt"] as const).map(key => <div key={key}><dt>{t(`libcase.r.r3.${key}`)}</dt><dd>{r.delivery?.[key] == null ? "—" : new Date(r.delivery[key]!).toLocaleString(intl)}</dd></div>)}</dl>}
+        <p className="text-xs text-slate-500">{t("libcase.r.r3.limits")}</p>
+        {r.monitoring?.map(m => <p className="text-sm" key={m.jobId}>{m.jobId}: {t(`libcase.r.r3.${m.state}`)} · {t("libcase.r.r3.lastSuccess")}: {m.lastSuccessAt ?? "—"} · {t("libcase.r.r3.freshness")}: {t(`libcase.r.r3.${m.sourceFreshness}`)}</p>)}
+        {!r.monitoring?.length && <p className="text-sm">{t("libcase.r.r3.noMonitoring")}</p>}
+        {!r.observations?.length && <p className="text-sm">{t("libcase.r.r3.noObservations")}</p>}
+        {r.observations?.map((o, i) => <p className="text-sm" key={i}>{o.company} · {o.checkpointDays} {t("libcase.r.r3.days")} · {o.baselineRange.from}–{o.baselineRange.to}: {o.beforeOrders} → {o.observationRange.from}–{o.observationRange.to}: {o.afterOrders} · {t(`libcase.r.r3.${o.assessment}`)} · {t(`libcase.r.r3.${o.interpretation}`)}</p>)}
+      </section>}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="flex items-center gap-2 text-xl font-bold text-slate-900"><CalendarRange className="h-5 w-5 text-blue-600" aria-hidden="true" /> {t("overview.weekly.title")}</h1>

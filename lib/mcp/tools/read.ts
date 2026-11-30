@@ -21,6 +21,8 @@ import { withOutcomes } from "@/lib/playbook/outcomes"
 import type { McpContext } from "../auth"
 import { allowedCompanies, range, requireCo, run, ToolError, top } from "./kit"
 
+import { entityState, entityStateSchema, writeReadiness, type EntityStateArgs } from "../readiness"
+
 const RO = { readOnlyHint: true, openWorldHint: true } as const
 const dateArgs = {
   from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("Start date YYYY-MM-DD (Vietnam time). Default: 30 days ago. Max range 90 days."),
@@ -29,6 +31,18 @@ const dateArgs = {
 const company = z.string().describe("Company code from list_companies (e.g. MBC)")
 
 export function registerReadTools(server: McpServer, ctx: McpContext): void {
+  server.registerTool("get_write_readiness", {
+    title: "Current write readiness",
+    description: "Read current key mode, role permissions, company scope, write switch and daily allowance. Observation only; does not guarantee a future apply or qualify provider/runtime access.",
+    inputSchema: {}, annotations: RO,
+  }, run(ctx, "get_write_readiness", async () => writeReadiness(ctx)))
+
+  server.registerTool("get_entity_state", {
+    title: "Exact entity state",
+    description: "Read current status and explicit provider account/parent fields for one exact Meta campaign/adset/ad or Google campaign/adgroup. Requires accessible company; reports source and account-binding limitations. No proposal or write is created.",
+    inputSchema: entityStateSchema, annotations: RO,
+  }, run(ctx, "get_entity_state", async (a: EntityStateArgs) => entityState(ctx, a)))
+
   server.registerTool("list_companies", {
     title: "List companies",
     description: "Companies (brands) in this AdsCommand workspace that you can access. Every other tool takes one of these codes. Also tells whether you may make changes.",

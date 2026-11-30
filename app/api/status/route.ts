@@ -1,3 +1,4 @@
+import { effectiveGoogleEnv } from "@/lib/settings/google-credentials";
 // Status API — returns connection status for sidebar + header
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
@@ -45,12 +46,17 @@ export async function GET() {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const googleConfigured = !!(
-    envSatisfied("GOOGLE_ADS_REFRESH_TOKEN") &&
-    envSatisfied("GOOGLE_ADS_CLIENT_ID") &&
-    envSatisfied("GOOGLE_ADS_CLIENT_SECRET") &&
-    companyIds().some((id) => !!GOOGLE_CUSTOMER_IDS[id])
-  );
+  let googleConfigured = false;
+  try {
+    const effective = gatewayEnabled() ? {} : effectiveGoogleEnv();
+    googleConfigured = !!(
+      (gatewayEnabled() ? envSatisfied("GOOGLE_ADS_REFRESH_TOKEN") : effective.GOOGLE_ADS_REFRESH_TOKEN) &&
+      (gatewayEnabled() ? envSatisfied("GOOGLE_ADS_CLIENT_ID") : effective.GOOGLE_ADS_CLIENT_ID) &&
+      (gatewayEnabled() ? envSatisfied("GOOGLE_ADS_CLIENT_SECRET") : effective.GOOGLE_ADS_CLIENT_SECRET) &&
+      companyIds().some((id) => !!GOOGLE_CUSTOMER_IDS[id])
+    );
+
+  } catch { /* Saved Google storage errors must never expose stale bootstrap status. */ }
 
   const facebookConnected = await isMetaTokenValid();
 

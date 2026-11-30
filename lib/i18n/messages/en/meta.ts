@@ -2,6 +2,22 @@ import type { Translation } from "../../types"
 import type { meta as vi } from "../vi/meta"
 
 export const meta: Translation<typeof vi> = {
+  "meta.supervised.title": "Supervised Meta pause",
+  "meta.supervised.preflight": "Check selected ad set",
+  "meta.supervised.approve": "Approve exact change",
+  "meta.supervised.execute": "Submit approved pause",
+  "meta.supervised.undo": "Undo verified pause",
+  "meta.supervised.reconcile": "Read and reconcile receipt",
+  "meta.supervised.confirm": "I confirm this exact change.",
+  "meta.supervised.busy": "Checking…",
+  "meta.supervised.unavailable": "This request could not be completed. Refresh and check access.",
+  "meta.supervised.expiry": "Approval expires",
+  "meta.supervised.warning": "Execution is blocked until account ownership and safe coordination of all writers are independently verified.",
+  "meta.supervised.unauthorized": "Sign in with permission to edit this company’s campaigns.",
+  "meta.supervised.mapping": "The comparison has no independently verified company/account mapping. No executable target is selected.",
+  "meta.supervised.dirty": "Compare the current selection again before reviewing a pause.",
+  "meta.supervised.expired": "Approval expired. Check the selection again.",
+
   // BA proposed: P2 evidence wording; pending business wording review.
   "meta.evidence.title": "Tracking evidence",
   "meta.evidence.boundary": "Read only. Configuration does not prove firing, sending or receipt.",

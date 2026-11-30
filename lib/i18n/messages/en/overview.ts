@@ -3,6 +3,16 @@ import type {
 import type { overview as vi } from "../vi/overview"
 
 export const overview: Translation<typeof vi> = {
+  // Proposed wording pending BA review.
+  "overview.sourceObservation.title": "Recommendation source evidence",
+  "overview.sourceObservation.search_xray": "Google Search X-ray",
+  "overview.sourceObservation.meta_xray": "Meta X-ray",
+  "overview.sourceObservation.collectedAt": "Source collection time",
+  "overview.sourceObservation.range": "Data period",
+  "overview.sourceObservation.unknown": "Unknown",
+  "overview.sourceObservation.unverified": "Source completeness not verified",
+  "overview.sourceObservation.partial": "Source is incomplete or has errors; review before deciding",
+  "overview.sourceObservation.basis": "Platform-reported conversions; business orders or revenue have not been reconciled. This does not prove a change was applied.",
   // P6 evidence wording proposal — pending BA review.
   "overview.leadOrderEvidence.title": "Lead/order evidence reconciliation",
   "overview.leadOrderEvidence.loading": "Reading lead and order stores…",

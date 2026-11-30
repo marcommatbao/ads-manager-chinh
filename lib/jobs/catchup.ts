@@ -8,6 +8,7 @@
 //   • chỉ job thưa (cách nhau ≥ 12 giờ) — job dày tự hồi ở lượt kế;
 //   • lịch bị lỡ trong vòng CATCHUP_WINDOW_MS (bản tin sáng gửi lúc nửa đêm là vô nghĩa), sau thời gian ân hạn của job;
 //   • mỗi lịch bù MỘT lần (ghi data/job-catchup.json — khởi động lại không bù lại).
+import { SourceLease, isSourceJob } from "./source-lease"
 import fs from "fs"
 import path from "path"
 import { writeFileAtomicSync } from "@/lib/fs-atomic"
@@ -39,10 +40,11 @@ export interface CatchUpInput {
   now: Date
 }
 
-/** Job cần chạy bù ngay bây giờ + lịch nó bị lỡ — HÀM THUẦN. */
+/** Legacy planning plus durable protected-occurrence admission lookup (may fail closed on store error). */
 export function planCatchUp(input: CatchUpInput): { id: string; due: string }[] {
   const out: { id: string; due: string }[] = []
   for (const j of input.jobs) {
+    // Protected jobs require outcome-based catch-up, not the legacy pre-dispatch receipt.
     if (!catchUpEligible(j, input.now)) continue
     const s = input.states.get(j.id)
     if (!s?.enabled) continue
@@ -50,6 +52,12 @@ export function planCatchUp(input: CatchUpInput): { id: string; due: string }[] 
     const due = lastScheduledAt(j.cronExpr!, new Date(input.now.getTime() - graceMs), new Date(input.now.getTime() - CATCHUP_WINDOW_MS))
     if (!due) continue
     const dueIso = due.toISOString()
+    if (isSourceJob(j.id)) {
+      const lease = new SourceLease()
+      try { if (!lease.occurrence(j.id, due.getTime())) out.push({ id: j.id, due: dueIso }) }
+      finally { lease.close() }
+      continue
+    }
     if (input.done[j.id] === dueIso) continue // đã bù lịch này
     if (s.lastRunAt && Date.parse(s.lastRunAt) >= due.getTime() - 60_000) continue // đã chạy (đúng giờ, tay hoặc bù)
     out.push({ id: j.id, due: dueIso })
@@ -64,7 +72,7 @@ export function readCatchUpDone(): Record<string, string> {
 export function markCatchUpDone(entries: { id: string; due: string }[]): void {
   if (!entries.length) return
   const cur = readCatchUpDone()
-  for (const e of entries) cur[e.id] = e.due
+  for (const e of entries) if (!isSourceJob(e.id)) cur[e.id] = e.due
   fs.mkdirSync(path.dirname(FILE()), { recursive: true })
   writeFileAtomicSync(FILE(), JSON.stringify(cur, null, 1))
 }

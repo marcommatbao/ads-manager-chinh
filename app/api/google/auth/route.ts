@@ -1,3 +1,4 @@
+import { effectiveGoogleEnv } from "@/lib/settings/google-credentials";
 // GET /api/google/auth — Start Google OAuth2 flow for Google Ads
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
@@ -17,7 +18,10 @@ export async function GET() {
   const guard = guardEditCredentials(user);
   if (guard) return guard;
 
-  const clientId = process.env.GOOGLE_ADS_CLIENT_ID;
+  let effective;
+  try { effective = effectiveGoogleEnv(); }
+  catch { return NextResponse.json({ error: "Google credential storage/configuration unavailable" }, { status: 503 }); }
+  const clientId = effective.GOOGLE_ADS_CLIENT_ID;
   if (!clientId) {
     return NextResponse.json(
       { error: friendlyError("GOOGLE_ADS_CLIENT_ID not configured") },

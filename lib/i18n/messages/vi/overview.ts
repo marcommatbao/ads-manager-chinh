@@ -1,5 +1,15 @@
 // Khu "overview" (song ngữ GĐ2) — bản gốc tiếng Việt. Khoá dạng "overview.tên". Giữ NGUYÊN câu tiếng Việt đang hiển thị.
 export const overview = {
+  // [ĐỀ XUẤT — chờ duyệt] ACR R1 source provenance disclosure.
+  "overview.sourceObservation.title": "Bằng chứng nguồn đề xuất",
+  "overview.sourceObservation.search_xray": "X-quang Google Search",
+  "overview.sourceObservation.meta_xray": "X-quang Meta",
+  "overview.sourceObservation.collectedAt": "Thời điểm thu thập nguồn",
+  "overview.sourceObservation.range": "Kỳ dữ liệu",
+  "overview.sourceObservation.unknown": "Chưa xác định",
+  "overview.sourceObservation.unverified": "Chưa xác minh tính đầy đủ của nguồn",
+  "overview.sourceObservation.partial": "Nguồn có phần thiếu hoặc lỗi; kiểm tra trước khi quyết định",
+  "overview.sourceObservation.basis": "Chuyển đổi do nền tảng báo; chưa xác lập đối soát đơn hoặc doanh thu thực. Đây không phải bằng chứng đã áp dụng thay đổi.",
   // P6 evidence wording proposal — pending BA review.
   "overview.leadOrderEvidence.title": "Đối soát bằng chứng lead/đơn",
   "overview.leadOrderEvidence.loading": "Đang đọc kho lead và đơn…",

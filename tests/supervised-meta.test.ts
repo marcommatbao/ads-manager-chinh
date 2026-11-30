@@ -1,0 +1,35 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { fixture, target } from './supervised-meta-fixture';
+import type { PauseAdapter } from '@/lib/supervised-meta/model';
+import { hash, targetSchema } from '@/lib/supervised-meta/model';
+const opened:ReturnType<typeof fixture>[]=[];
+function setup(){const f=fixture();opened.push(f);return f;}
+afterEach(()=>{for(const f of opened.splice(0)) f.store.close();});
+it('validates immutable typed diff, explicit approval, one submission and verified undo',async()=>{
+  const f=setup(),r=await f.preflight(); expect(r.plan.diff).toEqual({action:'pause_one_adset',before:'ACTIVE',after:'PAUSED'});
+  expect(f.adapter.validate).toHaveBeenCalledWith(target,'pause'); expect(f.adapter.submit).not.toHaveBeenCalled();
+  await expect(f.service.execute('MBC',r.plan.id,r.hash)).rejects.toMatchObject({code:'APPROVAL_BINDING'});
+  await f.service.approve('MBC',r.plan.id,r.hash);
+  const done=await f.service.execute('MBC',r.plan.id,r.hash);expect(done.state).toBe('verified');
+  await expect(f.service.execute('MBC',r.plan.id,r.hash)).rejects.toBeDefined();expect(f.adapter.submit).toHaveBeenCalledTimes(1);
+  expect((await f.service.execute('MBC',r.plan.id,r.hash,true)).state).toBe('undone');expect(f.adapter.submit).toHaveBeenCalledTimes(2);
+});
+it('null runtime attestation prevents even reads or validate_only',async()=>{const f=setup();f.deps.gate=async()=>null;await expect(f.preflight()).rejects.toMatchObject({code:'RUNTIME_UNVERIFIED'});expect(f.adapter.read).not.toHaveBeenCalled();expect(f.adapter.eligible).not.toHaveBeenCalled();expect(f.adapter.validate).not.toHaveBeenCalled();expect(f.adapter.submit).not.toHaveBeenCalled();expect(f.adapter.receipt).not.toHaveBeenCalled();});
+it.each(['membership','parent','last-active','incomplete','stale'] as const)('fails current %s independently of source ranking',async kind=>{const f=setup(); if(kind==='membership')f.current.target={...target,account:'99999'};if(kind==='parent')f.current.campaignStatus='PAUSED';if(kind==='last-active')f.current.activeSiblings=[];if(kind==='incomplete')f.current.complete=false;if(kind==='stale')f.current.readAt-=30001;await expect(f.preflight()).rejects.toBeDefined();expect(f.adapter.submit).not.toHaveBeenCalled();});
+it.each(['hash','ttl','auth','fingerprint','kill'] as const)('rejects changed %s before submission',async kind=>{const f=setup(),r=await f.approved();if(kind==='ttl')f.tick(300001);if(kind==='auth')f.setAllowed(false);if(kind==='fingerprint')f.current.configurationHash='external';if(kind==='kill'){const p=f.store.policy();f.store.updatePolicy(p.revision,{...p,revision:p.revision+1,killSwitch:true},'admin',Date.now());}await expect(f.service.execute('MBC',r.plan.id,kind==='hash'?'0'.repeat(64):r.hash)).rejects.toBeDefined();expect(f.adapter.submit).not.toHaveBeenCalled();});
+it('retains unknown timeout, quota and claim; receipt-only reconciliation never retries',async()=>{const f=setup(),r=await f.approved(),submit=f.adapter.submit;f.adapter.submit=vi.fn(async(...args: Parameters<PauseAdapter['submit']>)=>{await submit(...args);throw new Error('timeout with secret');});expect((await f.service.execute('MBC',r.plan.id,r.hash)).state).toBe('unknown');await expect(f.service.execute('MBC',r.plan.id,r.hash)).rejects.toBeDefined();expect((await f.service.reconcile('MBC',r.plan.id,r.hash)).state).toBe('verified');expect(f.adapter.submit).toHaveBeenCalledTimes(1);});
+it('status alone cannot attribute unknown write; wrong receipt/parent stays unknown',async()=>{const f=setup(),r=await f.approved();f.adapter.submit=vi.fn(async()=>{f.current.status='PAUSED';f.current.effectiveStatus='PAUSED';throw new Error('timeout');});await f.service.execute('MBC',r.plan.id,r.hash);await expect(f.service.reconcile('MBC',r.plan.id,r.hash)).rejects.toMatchObject({code:'READBACK_RECEIPT_MISMATCH'});expect(f.store.get(r.plan.id,'MBC').state).toBe('unknown');});
+it.each(['settings','version','membership'] as const)('undo refuses external %s edits',async kind=>{const f=setup(),r=await f.approved();await f.service.execute('MBC',r.plan.id,r.hash);if(kind==='settings')f.current.configurationHash='external';if(kind==='version')f.current.version='external';if(kind==='membership')f.current.target.campaign='99999';await expect(f.service.execute('MBC',r.plan.id,r.hash,true)).rejects.toBeDefined();expect(f.adapter.submit).toHaveBeenCalledTimes(1);});
+it('canonical hashes and strict IDs/schema exclude budget/create/enable',()=>{expect(hash({b:2,a:1})).toBe(hash({a:1,b:2}));expect(targetSchema.safeParse({...target,budget:1}).success).toBe(false);expect(targetSchema.safeParse({...target,account:'act_12345'}).success).toBe(false);});
+it('undo timeout retains its own claim and cannot resubmit',async()=>{const f=setup(),r=await f.approved();await f.service.execute('MBC',r.plan.id,r.hash);const submit=f.adapter.submit;f.adapter.submit=vi.fn(async(...args: Parameters<PauseAdapter['submit']>)=>{await submit(...args);throw Error('timeout');});expect((await f.service.execute('MBC',r.plan.id,r.hash,true)).state).toBe('undo_unknown');expect((await f.service.reconcile('MBC',r.plan.id,r.hash)).state).toBe('undone');await expect(f.service.execute('MBC',r.plan.id,r.hash,true)).rejects.toBeDefined();});
+it('policy revision CAS is durable and quota includes uncertain submissions',async()=>{const f=setup(),p=f.store.policy();expect(()=>f.store.updatePolicy(1,{...p,revision:2},'admin',Date.now())).toThrow();f.store.updatePolicy(2,{...p,revision:3,dailyLimit:1},'admin',Date.now());const r=await f.approved();f.adapter.submit=vi.fn(async()=>{throw Error('timeout');});await f.service.execute('MBC',r.plan.id,r.hash);f.tick(60001);const second=await f.approved();await expect(f.service.execute('MBC',second.plan.id,second.hash)).rejects.toMatchObject({code:'QUOTA'});expect(f.adapter.submit).toHaveBeenCalledTimes(1);});
+it('wrong parent in receipt cannot verify success',async()=>{const f=setup(),r=await f.approved(),submit=f.adapter.submit;f.adapter.submit=vi.fn(async(...args: Parameters<PauseAdapter['submit']>)=>{const receipt=await submit(...args);return {...receipt,target:{...target,campaign:'99999'}};});expect((await f.service.execute('MBC',r.plan.id,r.hash)).state).toBe('unknown');});
+it('higher session revision revokes the prior unclaimed approval',async()=>{const f=setup(),r=await f.approved();const newer=await f.service.preflight(target,r.plan.source,r.plan.session,2);expect(newer.plan.revision).toBe(2);expect(f.store.get(r.plan.id,'MBC').state).toBe('revoked');await expect(f.service.execute('MBC',r.plan.id,r.hash)).rejects.toBeDefined();});
+it('null gate prevents all provider RPCs even for an already approved plan',async()=>{
+  const f=setup(),r=await f.approved();
+  for(const method of Object.values(f.adapter)) vi.mocked(method).mockClear();
+  f.deps.gate=async()=>null;
+  await expect(f.service.execute('MBC',r.plan.id,r.hash)).rejects.toMatchObject({code:'RUNTIME_UNVERIFIED'});
+  for(const method of Object.values(f.adapter)) expect(method).not.toHaveBeenCalled();
+  expect(f.store.get(r.plan.id,'MBC').state).toBe('approved');
+});
