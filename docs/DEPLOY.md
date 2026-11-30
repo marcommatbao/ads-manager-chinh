@@ -1,6 +1,15 @@
-# AdsCommand — shared Coolify deployment
+# AdsCommand — deployment targets
 
-## Canonical target
+## User-corrected update target — 2026-11-30
+
+**The application the user currently wants updated is https://adscommand-chinh.vibe.tinhgon.xyz/.** Do not substitute the Coolify app below or create a duplicate.
+
+- Historical Vibe Host project ID from `DEPLOY-BUILD-TIMEOUT.md`: `cmw8vkt4k0xwf0i5fem40rhaa`; ownership/current identity must be reverified before writes.
+- Connected Vibe Host MCP on 2026-11-30 identifies account `trieunt8@matbao.com`, scopes read/deploy/runtime:write/env:write; list_projects with empty filter returns0; get_project on historical ID returns `PROJECT_NOT_FOUND`.
+- Thus no Vibe Host redeploy is currently possible through this connection. General deploy scope does not grant project visibility. User must connect the owning/shared-project account through secure MCP settings; do not paste a token in chat.
+- Once visible: verify exact URL/repo/branch/latest deployment/data paths; preserve credentials and durable paths; redeploy existing project only, wait terminal status and verify commit/health/connector. Code commit6b11539 is already on approved GitHub main; no Vibe Host update has been performed here.
+
+## Separate Coolify target — already deployed, not the requested Vibe Host app
 
 Confirmed by the workspace user on 2026-11-27:
 
