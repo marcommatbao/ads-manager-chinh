@@ -22,7 +22,9 @@ const fields = {
 
 export function readGoogleCredentials(file: string): GoogleSettings {
   let raw: string;
-  try { raw = fs.readFileSync(file, "utf8"); }
+  // Runtime credential storage (including caller-supplied paths), never a build
+  // asset. Ignore tracing only; decoding, errors and filesystem behavior stay intact.
+  try { raw = fs.readFileSync(/* turbopackIgnore: true */ file, "utf8"); }
   catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return {}; throw new Error("Google credential storage/configuration unavailable"); }
   try { return decodeGoogleCredentials(JSON.parse(raw)); }
   catch { throw new Error("Google credential storage/configuration unavailable"); }
@@ -64,7 +66,7 @@ export function googleEntries(saved: GoogleSettings, suffixOf: (co: string) => s
  */
 export function effectiveGoogleEnv(file = path.resolve(process.cwd(), "data/google-settings.json"), suffixOf: (co: string) => string = envSuffix): Record<string, string | undefined> {
   const saved = readGoogleCredentials(file);
-  if (!fs.existsSync(file)) return { ...process.env };
+  if (!fs.existsSync(/* turbopackIgnore: true */ file)) return { ...process.env };
   return Object.fromEntries(googleEntries(saved, suffixOf).map(({ name, value }) => [name, value || undefined]));
 }
 
@@ -85,7 +87,7 @@ export function applyGoogleSaved(raw: unknown, env: Record<string, string | unde
 export function googleCredentialProvenance(file: string, suffixOf: (co: string) => string) {
   let saved: GoogleSettings = {};
   let storage: "readable" | "missing" | "unreadable" = "readable";
-  try { saved = readGoogleCredentials(file); if (!fs.existsSync(file)) storage = "missing"; }
+  try { saved = readGoogleCredentials(file); if (!fs.existsSync(/* turbopackIgnore: true */ file)) storage = "missing"; }
   catch { storage = "unreadable"; }
   const details = googleEntries(saved, suffixOf).map(({ field, name, value }) => {
     const runtime = storage === "unreadable" ? undefined : storage === "missing" ? process.env[name] : value;
@@ -111,7 +113,7 @@ export async function saveGoogleCredentials(file: string, patch: GoogleSettings,
     const existing = readGoogleCredentials(file); // Fail closed; never replace unreadable secrets.
     // One-time bootstrap snapshot on first admin save only. Existing legacy files
     // are already authoritative; never refill their omitted fields from stale env.
-    if (!fs.existsSync(file)) {
+    if (!fs.existsSync(/* turbopackIgnore: true */ file)) {
       for (const [field, name] of Object.entries(fields)) {
         if (process.env[name]?.trim()) existing[field as keyof typeof fields] = process.env[name]!.trim();
       }

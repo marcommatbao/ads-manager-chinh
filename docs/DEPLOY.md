@@ -23,6 +23,8 @@ Confirmed by the workspace user on 2026-11-27:
 
 ## Build and verification
 
+Docker invokes `node scripts/build-container.mjs`: route typegen → full TypeScript check → Next build with internal validation → standalone sanitizer. Each phase emits safe JSON timing/exit markers; these diagnose hosted12-minute timeouts without disabling checks. Runtime Google credential filesystem accesses are excluded from asset tracing using `turbopackIgnore`; runtime validation and storage remain unchanged. See [v41 investigation](BUILD-V41-TIMEOUT.md). A source build or cached timing does not certify Vibe builder speed.
+
 ```bash
 NODE_OPTIONS=--max-old-space-size=3072 npm run build
 npx vitest run tests/budget-pacing-navigation.test.ts tests/budget-pacing.test.ts tests/budget-pacing-route.test.ts tests/budget-pacing-ui.test.tsx tests/forecast-quality.test.ts --maxWorkers=1

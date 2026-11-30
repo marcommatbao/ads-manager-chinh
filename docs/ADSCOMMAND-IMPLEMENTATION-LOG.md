@@ -1,5 +1,13 @@
 # AdsCommand — Implementation log
 
+## 2026-11-30 — Vibe v41 Containerization timeout
+
+- User screenshot v41 shows host build killed after12min at Containerization; not a confirmed compile/auth error. Vibe management get_build_logs exact project/version41 returns PROJECT_NOT_FOUND, so hosted detailed phase root cause unknown.
+- Existing .dockerignore excludes deps/artifact/env/data/docs/tests; no blanket remove-dependency claim. Prior local logs explicitly show Google settings dynamic existsSync whole-project tracing warning. Native Sol patch marked4 runtime credential read/existence accesses turbopackIgnore; worker ended codex_turn_failed after artifacts, main reviewed/kept behavior unchanged.
+- Main added container build phase runner (typegen/full tsc/Next own validation/sanitizer), safe timing/exit/memory-limit markers no env args. Docker invokes runner. Focused tracing/phase/artifact+credential suite **46 PASS/0 failed**, lint0/GAQL0. Measured real sequential build running, no speedup/hosted success claimed until evidence.
+- No resources/TTL changes, no ignoreBuildErrors, no token/data/Ads mutations, no redeploy loop.
+
+
 ## 2026-11-30 — Meta admin replacement and trustworthy connection test
 
 - User asks which credential to change/admin support and continue Planner/limited keyword pilot. Main confirms admin Super Admin Meta Access Token field, same adAccount4109242709312785; no need rotate AppSecret/AppID/pixel/page/encryption solely for190/460. No credential value supplied/changed here.
