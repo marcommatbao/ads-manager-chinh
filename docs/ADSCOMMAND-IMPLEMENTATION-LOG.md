@@ -1,5 +1,12 @@
 # AdsCommand — Implementation log
 
+## 2026-11-30 — Successful live Google reads → keyword discovery MCP bridge
+
+- User supplied intended Vibe ADS connector successful campaign and adgroup reads: account2190685994/campaign24313955251/adgroup199403500023, ENABLED/VND. Readiness local gates open; not provider-write proof. Earlier Coolify bootstrap invalid_client does not describe current Vibe connection. No credential replacement or further live mutation.
+- Added bounded MCP discover_search_keywords and get_keyword_discovery_session using existing schema/tenant/module authorization/create/verify sessions. Analysis persists local data (annotation not readOnly); no Ads mutations, no approval/selection/write capability. Public projection excludes binding/actor/selectedIds and caps50 candidates, keeps null/source quality/truncation/archived state.
+- Main focused bridge/connector/error suite **49 PASS/0 failed**, TypeScript exit0/lint0/GAQL0. Full regression **1032 PASS/0 failed/71 skipped** (1103 cases). Production build started after tests; no live Planner check claimed and patch not deployed.
+
+
 ## 2026-11-30 — After user manual Vibe Host redeploy
 
 - User reported manual redeploy done. Main public host checks: health200/new startedAt; keyword-discovery GET and policy APIs401 without login; MCP401. Confirms health/auth boundaries and compatible new-route presence, not exact deployed commit or authenticated Google success.
