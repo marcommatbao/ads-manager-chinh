@@ -1,10 +1,10 @@
 # Completion gates — đợt tiếp tục toàn bộ R (28/11/2026)
 
-Ủy quyền: user yêu cầu tiếp tục hoàn thiện các R, chỉ deploy sau khi xong; chọn staging dự án rồi **cho phép pilot giới hạn trên các đối tượng thật chỉ định**. Xem [PILOT-AUTHORIZATION.md](PILOT-AUTHORIZATION.md): Google tối đa 1 keyword thêm/gỡ, Meta đúng 1 adset pause/restore; không budget/targeting/đối tượng khác. Không gọi account thật là sandbox, không dùng quyền này để bypass authority/runtime gates. Không báo hoàn thành từ mock tests.
+Ủy quyền cập nhật 30/11/2026: user trực tiếp yêu cầu **deploy ngay rồi điều tra nguyên nhân**, superseding điều kiện chờ hết các R. Tested commit6b11539 đã được deploy existing Coolify app, R4 chưa đạt giữ fail-closed; rollout không tuyên bố whole-R complete. Limited pilot scope trong [PILOT-AUTHORIZATION.md](PILOT-AUTHORIZATION.md) vẫn chỉ đúng đối tượng, không budget/targeting/đối tượng khác. Xem [rollout evidence](ROLLOUT-2026-11-30.md).
 
 ## Đã xác minh trong đợt này
 
-- Coolify canonical app đang `running:healthy`, domain/repo/source branch khớp docs/DEPLOY.md. Chưa deploy/restart/config change.
+- Coolify deployment30/11 **finished** commit `6b11539`, app `running:healthy`; same repo/domain/volume/access/env retained. New runtime R4 gates remain null; not all R accepted. Workspace HTTP403 at existing access boundary limits authenticated live diagnosis.
 - Storage metadata correction verified 30/11/2026: `/applications/<uuid>/storages` returns `persistent_storages`, not `data`. Reading the actual envelope confirms volume `s4ys4p3oy0byc8x99k68hsgk-ads-manager-data` configured at `/app/data`; prior empty-list inference withdrawn. One replica and canonical source/domain still healthy. This proves configured storage, not actual filesystem lock semantics/restart persistence drill. No runtime changes performed.
 - Không thấy tên biến khai báo SANDBOX/TEST_ACCOUNT/TEST_CAMPAIGN/PILOT trong endpoint metadata; không đọc giá trị và không dùng việc thiếu tên làm bằng chứng chắc chắn không có test target.
 - Production dependency audit 0 HIGH/CRITICAL, 14 MODERATE. Không gọi là sạch toàn bộ.
