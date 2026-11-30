@@ -299,6 +299,13 @@ export const settings = {
   "settings.claude.saved": "Đã lưu.",
   "settings.claude.loadFail": "Không tải được danh sách khoá.",
   // Đợt 4 UX (09/11/2026) — [ĐỀ XUẤT — chờ BA duyệt câu chữ]
+  "settings.claude.diagnostics.button": "Kiểm tra công cụ MCP trên server",
+  "settings.claude.diagnostics.busy": "Đang kiểm tra…",
+  "settings.claude.diagnostics.note": "Chỉ kiểm tra đăng ký trên server cục bộ; không xác minh cache Claude hay kết nối provider. Không chạy công cụ.",
+  "settings.claude.diagnostics.error": "Không thể kiểm tra. Cần quyền Super Admin và đã đổi mật khẩu bắt buộc.",
+  "settings.claude.diagnostics.result": "Server {version}: {count} công cụ",
+  "settings.claude.diagnostics.missing": "Công cụ discovery thiếu hoặc thiếu schema",
+  "settings.claude.diagnostics.none": "Không có",
   "settings.claude.loading": "Đang tải danh sách khoá…",
   "settings.claude.retry": "Thử lại",
   "settings.claude.web.title": "Dùng Claude trên web (claude.ai) — không cần tạo khoá",

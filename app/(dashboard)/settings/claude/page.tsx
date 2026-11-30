@@ -22,6 +22,17 @@ export default function ClaudeSettingsPage() {
   const [secret, setSecret] = useState<string | null>(null)
   const [copied, setCopied] = useState<string | null>(null)
   const [settings, setSettings] = useState<Settings | null>(null)
+  const [diagnostic, setDiagnostic] = useState<{ serverVersion: string; manifest: { toolCount: number; discoveryPresent: Record<string, boolean> } } | null>(null)
+  const [diagnosticBusy, setDiagnosticBusy] = useState(false)
+  const [diagnosticError, setDiagnosticError] = useState(false)
+  async function diagnose() {
+    setDiagnosticBusy(true); setDiagnosticError(false); setDiagnostic(null)
+    try {
+      const response = await fetch("/api/settings/claude/diagnostics", { cache: "no-store" })
+      if (!response.ok) throw new Error()
+      setDiagnostic(await response.json())
+    } catch { setDiagnosticError(true) } finally { setDiagnosticBusy(false) }
+  }
   const [msg, setMsg] = useState<string | null>(null)
 
   const load = useCallback((signal?: AbortSignal) => {
@@ -89,6 +100,18 @@ export default function ClaudeSettingsPage() {
           {data.settings.writesEnabled ? t("settings.claude.writesOnBanner") : t("settings.claude.writesOffBanner")}
         </div>
       )}
+
+      {data?.isSuperAdmin && <section className="space-y-2 rounded-xl border border-slate-200 p-4 text-sm">
+        <Button variant="outline" disabled={!data || diagnosticBusy} onClick={diagnose}>{t(diagnosticBusy ? "settings.claude.diagnostics.busy" : "settings.claude.diagnostics.button")}</Button>
+        <p className="text-slate-600">{t("settings.claude.diagnostics.note")}</p>
+        <div aria-live="polite">
+          {diagnosticError && <p role="alert">{t("settings.claude.diagnostics.error")}</p>}
+          {diagnostic && <>
+            <p>{t("settings.claude.diagnostics.result", { count: diagnostic.manifest.toolCount, version: diagnostic.serverVersion })}</p>
+            <p>{t("settings.claude.diagnostics.missing")}: {Object.entries(diagnostic.manifest.discoveryPresent).filter(([, present]) => !present).map(([name]) => name).join(", ") || t("settings.claude.diagnostics.none")}</p>
+          </>}
+        </div>
+      </section>}
 
       <section className="space-y-2 rounded-xl border border-blue-200 bg-blue-50/40 p-4">
         <h3 className="font-medium text-slate-800">{t("settings.claude.web.title")}</h3>

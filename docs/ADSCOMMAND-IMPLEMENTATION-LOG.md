@@ -1,5 +1,10 @@
 # AdsCommand — Implementation log
 
+## 2026-11-30 — Authenticated runtime MCP registration diagnostics
+
+- Added Super-Admin-only, password-change-gated `/api/settings/claude/diagnostics` and settings button. Uses actual `buildMcpServer` with SDK in-memory transport and `listTools`, no duplicate manifest, persisted key, provider calls or tool execution. Response is no-store and excludes identity/credentials. This measures current server registration, not external `/api/mcp` authentication/transport, Claude cache, exact deployed SHA or provider readiness.
+- Worker ended `codex_turn_failed` after artifacts. Main reviewed and independently verified **29 PASS/0 failed/0 skipped** diagnostics/registration/discovery tests, TypeScript exit0, focused ESLint exit0 and diff-check clean. No production build or browser acceptance performed. Live inspection requires deploying this source and pressing diagnostics as authenticated Super Admin. No claim missing tools resolved yet.
+
 ## 2026-11-30 — Meta saved credentials take precedence after restart
 
 - User requests persistent Admin Meta credential priority after manual redeploy. Valid decoded saved Meta fields now override matching infrastructure fields at startup; absent fields retain infrastructure fallback. Invalid/masked/non-string/decryption-failed snapshots do not partially replace the credential group. Other provider precedence, including Google, is unchanged.
