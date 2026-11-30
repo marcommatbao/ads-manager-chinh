@@ -1,5 +1,13 @@
 # AdsCommand — Implementation log
 
+## 2026-11-30 — Meta admin replacement and trustworthy connection test
+
+- User asks which credential to change/admin support and continue Planner/limited keyword pilot. Main confirms admin Super Admin Meta Access Token field, same adAccount4109242709312785; no need rotate AppSecret/AppID/pixel/page/encryption solely for190/460. No credential value supplied/changed here.
+- Fixed root settings persistence: encrypted atomic write before env changes; failure returns error preserves previous runtime/file; masked no-op, token validation, source/restartConflict metadata without token/hash. Preserve Meta env-first startup; infrastructure token can still win after restart, conflict explicitly surfaced rather than global precedence flip.
+- Fixed Meta test endpoint: GET ignores URL credentials, POST body only, header auth, 8sec bound/no retry, /me success insufficient; exact adaccount ID/status/currency required, fixed sanitized error output. UI no longer marks Facebook authenticated after save; savedUntested/conflict i18n.
+- Focused combined53 PASS; full regression **1087 PASS/0 failed/71 skipped**. Route/test lint0; Settings page pre-existing OAuth effect lint error/unused warnings verified in HEAD, no suppression. Initial type test string[] defect fixed as const; final typecheck exit0/log empty. No Ads mutations/Planner live/credential changes/deploy.
+
+
 ## 2026-11-30 — User runtime logs identify Meta revoked session
 
 - User supplied startup logs Ready/settings key names loaded/checks0 and NBA dry_run, not source SHA or proof whole app read-only. At04:30Z structured Meta190/subcode460 errors confirm invalidated-session category; subsequent prior pilot does not attest current token validity. No token/Google credential replacement or job stop performed.

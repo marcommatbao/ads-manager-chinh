@@ -10,6 +10,7 @@ import { writeFileAtomicSync } from "@/lib/fs-atomic";
 import path from "path";
 import { cleanCompanyMap, envSuffix } from "@/lib/settings/company-ids";
 import { companyIds, companyLabel } from "@/lib/companies";
+import { isFromSettings, markFromSettings, setByInfra } from "@/lib/settings/env-origin";
 
 const SETTINGS_PATH = path.resolve(process.cwd(), "data/meta-settings.json");
 
@@ -39,34 +40,48 @@ function readSettings(): MetaSettings {
 function readSettingsForWrite(): ReturnType<typeof readSettings> {
   if (!fs.existsSync(SETTINGS_PATH)) return {};
   const raw = JSON.parse(fs.readFileSync(SETTINGS_PATH, "utf8"));
-  return decryptFields(raw, ENCRYPTED_FIELDS) as ReturnType<typeof readSettings>;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid Meta settings");
+  const decoded = decryptFields(raw, ENCRYPTED_FIELDS) as MetaSettings;
+  for (const field of ["accessToken", "appSecret", "appId", "adAccountId"] as const) {
+    if (decoded[field] !== undefined && typeof decoded[field] !== "string") throw new Error("Invalid Meta field");
+  }
+  return decoded;
 }
 
-async function saveSettings(settings: MetaSettings): Promise<{ persisted: boolean }> {
+// Keep the original infra value server-side even after this process applies an admin save.
+let infraAccessToken: string | undefined;
+function tokenMetadata(savedToken?: string) {
+  const infra = infraAccessToken ?? (setByInfra("META_ACCESS_TOKEN") ? process.env.META_ACCESS_TOKEN : undefined);
+  const current = process.env.META_ACCESS_TOKEN || savedToken;
+  return {
+    configured: !!current,
+    source: process.env.META_ACCESS_TOKEN ? (isFromSettings("META_ACCESS_TOKEN") ? "settings" : "environment") : savedToken ? "settings" : "none",
+    restartConflict: !!infra && !!savedToken && infra !== savedToken,
+    authentication: "not_verified",
+  };
+}
+
+async function saveSettings(settings: MetaSettings) {
   return withFileLock(SETTINGS_PATH, async () => {
     const existing = readSettingsForWrite();
     const merged = { ...existing, ...settings };
-    // Apply to runtime process.env immediately (works for current process lifetime)
-    if (merged.accessToken) process.env.META_ACCESS_TOKEN = merged.accessToken;
-    if (merged.adAccountId) process.env.META_AD_ACCOUNT_ID = merged.adAccountId;
-    if (merged.appId) process.env.META_APP_ID = merged.appId;
-    if (merged.appSecret) process.env.META_APP_SECRET = merged.appSecret;
+    // A failed read, encryption or atomic rename must leave runtime untouched.
+    const toWrite = encryptFields(merged, ENCRYPTED_FIELDS);
+    writeFileAtomicSync(SETTINGS_PATH, JSON.stringify(toWrite, null, 2));
+    if (setByInfra("META_ACCESS_TOKEN")) infraAccessToken ??= process.env.META_ACCESS_TOKEN;
+    for (const [field, name] of [["accessToken", "META_ACCESS_TOKEN"], ["adAccountId", "META_AD_ACCOUNT_ID"], ["appId", "META_APP_ID"], ["appSecret", "META_APP_SECRET"]] as const) {
+      if (settings[field]) {
+        process.env[name] = settings[field];
+        markFromSettings(name);
+      }
+    }
     for (const [co, v] of Object.entries(merged.companies ?? {})) {
       for (const [k, prefix] of [["pixelId", "NEXT_PUBLIC_META_PIXEL_ID"], ["pageId", "NEXT_PUBLIC_META_PAGE_ID"]] as const) {
         const name = `${prefix}_${envSuffix(co)}`, val = v[k];
-        if (val) process.env[name] = val; else if (settings.companies?.[co] && k in settings.companies[co]) delete process.env[name]; // xoá trắng = bỏ ngay
+        if (val) { process.env[name] = val; markFromSettings(name); } else if (settings.companies?.[co] && k in settings.companies[co]) delete process.env[name]; // xoá trắng = bỏ ngay
       }
     }
-    // Write to disk for persistence across restarts
-    try {
-      fs.mkdirSync(path.dirname(SETTINGS_PATH), { recursive: true });
-      const toWrite = encryptFields(merged, ENCRYPTED_FIELDS);
-      writeFileAtomicSync(SETTINGS_PATH, JSON.stringify(toWrite, null, 2));
-      return { persisted: true };
-    } catch (e) {
-      console.warn("[settings/meta] Could not persist to disk:", e);
-      return { persisted: false };
-    }
+    return { persisted: true, ...tokenMetadata(merged.accessToken) };
   });
 }
 
@@ -94,6 +109,7 @@ export async function GET() {
     companies: companyIds().map((co) => ({ id: co, label: companyLabel(co),
       pixelId: process.env[`NEXT_PUBLIC_META_PIXEL_ID_${envSuffix(co)}`] || saved.companies?.[co]?.pixelId || "",
       pageId: process.env[`NEXT_PUBLIC_META_PAGE_ID_${envSuffix(co)}`] || saved.companies?.[co]?.pageId || "" })),
+    ...tokenMetadata(saved.accessToken),
     connected: {
       accessToken: !!rawAccessToken,
       adAccountId: !!rawAccountId,
@@ -120,7 +136,16 @@ export async function POST(request: NextRequest) {
     settings.companies = { ...cur };
     for (const co of new Set([...Object.keys(px.map), ...Object.keys(pg.map)])) settings.companies[co] = { ...cur[co], ...(co in px.map ? { pixelId: px.map[co] } : {}), ...(co in pg.map ? { pageId: pg.map[co] } : {}) };
   }
-  if (body.accessToken && !isMaskedPlaceholder(body.accessToken)) settings.accessToken = body.accessToken;
+  if (body.accessToken !== undefined) {
+    if (typeof body.accessToken !== "string" || !body.accessToken.trim()) {
+      return NextResponse.json({ ok: false, error: "Access token phải là chuỗi không rỗng." }, { status: 400 });
+    }
+    const token = body.accessToken.trim();
+    if (!isMaskedPlaceholder(token)) {
+      if (/\s/.test(token)) return NextResponse.json({ ok: false, error: "Access token không được chứa khoảng trắng." }, { status: 400 });
+      settings.accessToken = token;
+    }
+  }
   if (body.adAccountId)                                           settings.adAccountId  = body.adAccountId.replace(/^act_/, "");
   if (body.appId      && !isMaskedPlaceholder(body.appId))       settings.appId        = body.appId;
   if (body.appSecret  && !isMaskedPlaceholder(body.appSecret))   settings.appSecret    = body.appSecret;
@@ -129,9 +154,9 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: true, message: "Không có thay đổi mới nào để lưu.", persisted: false });
   }
 
-  let persisted: boolean;
-  try { ({ persisted } = await saveSettings(settings)); }
-  catch { return NextResponse.json({ ok: false, error: "Không đọc / giải mã được khoá đã lưu (khoá mã hoá DATA_ENCRYPTION_KEY đã đổi hoặc tệp hỏng) — KHÔNG ghi đè để khỏi mất các khoá khác. Liên hệ quản trị." }, { status: 500 }); }
+  let result: Awaited<ReturnType<typeof saveSettings>>;
+  try { result = await saveSettings(settings); }
+  catch { return NextResponse.json({ ok: false, error: "Không lưu được cấu hình Meta (lỗi đọc, mã hoá hoặc ghi đĩa). Cấu hình đang chạy được giữ nguyên. Liên hệ quản trị." }, { status: 500 }); }
 
   // Log field names only — never values (SECRET domain)
   await writeAuditEntry(
@@ -140,9 +165,5 @@ export async function POST(request: NextRequest) {
     null, null, "ALL",
   );
 
-  const message = persisted
-    ? "Meta credentials đã lưu."
-    : "Credentials áp dụng (in-memory). Disk write thất bại — sẽ reset khi restart.";
-
-  return NextResponse.json({ ok: true, message, persisted });
+  return NextResponse.json({ ok: true, message: "Meta credentials đã lưu.", ...result });
 }

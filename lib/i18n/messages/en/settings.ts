@@ -2,6 +2,9 @@ import type { Translation } from "../../types"
 import type { settings as vi } from "../vi/settings"
 
 export const settings: Translation<typeof vi> = {
+  // Proposed wording pending BA review.
+  "settings.meta.savedUntested": "Meta configuration saved. Connection is unverified; run Test connection.",
+  "settings.meta.savedRestartConflict": "Meta configuration saved; connection is unverified. Different infrastructure configuration may win after restart; resolve the conflict before treating it as durable.",
   "settings.reconciliation.select": "Select a conclusion from reviewed evidence",
   "settings.reconciliation.migrationBlocked": "Legacy lease has no schedule identity. Replay is blocked; offline review is required. Do not delete rows or replace the database.",
   "settings.reconciliation.title": "Operator reconciliation",

@@ -368,11 +368,12 @@ function SettingsContent() {
         }),
       });
       const text = await res.text();
-      let data: { ok: boolean; message?: string; error?: string };
+      let data: { ok: boolean; message?: string; error?: string; persisted?: boolean; restartConflict?: boolean };
       try { data = JSON.parse(text); } catch { throw new Error(t("settings.err.server", { status: res.status, text: text.slice(0, 120) })); }
-      if (data.ok) {
-        setStatus((s) => ({ ...s, facebook: true }));
-        setMetaResult({ ok: true, message: t("settings.meta.saved") });
+      if (res.ok && data.ok && data.persisted !== false) {
+        // Saving configuration is not a provider authentication check.
+        setStatus((s) => ({ ...s, facebook: false }));
+        setMetaResult({ ok: true, message: t(data.restartConflict ? "settings.meta.savedRestartConflict" : "settings.meta.savedUntested") });
       } else {
         setMetaResult({ ok: false, message: data.error ?? data.message ?? t("settings.err.saveFailed") });
       }
