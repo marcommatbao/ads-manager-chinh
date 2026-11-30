@@ -1,5 +1,12 @@
 # AdsCommand — Implementation log
 
+## 2026-11-30 — Meta saved credentials take precedence after restart
+
+- User requests persistent Admin Meta credential priority after manual redeploy. Valid decoded saved Meta fields now override matching infrastructure fields at startup; absent fields retain infrastructure fallback. Invalid/masked/non-string/decryption-failed snapshots do not partially replace the credential group. Other provider precedence, including Google, is unchanged.
+- Settings metadata distinguishes current startup mismatch from restart precedence; saving still does not certify authentication. Updated VI/EN wording. Durable operation still requires the settings volume and original encryption key; no key rotation, provider mutation or runtime configuration change performed.
+- Main independently ran targeted Meta/Google/MCP suites: **112 PASS / 0 failed / 0 skipped**. Includes real fresh Node child startup after repeated encrypted saves, invalid/missing/wrong-key snapshots, and full 26-tool MCP registration contract. TypeScript exit0, focused ESLint exit0, diff-check clean. No full production build or live authenticated MCP test in this verification.
+- Public post-redeploy check: health200 startedAt2026-11-30T08:44:23.662Z, login200, MCP unauth401; OAuth discovery references canonical Vibe host. Host management project remains unavailable through current MCP, and ADS connector is not exposed here. Exact deployed commit, live26-tool manifest and three host secret warnings remain unverified. This source patch requires a subsequent deploy.
+
 ## 2026-11-30 — Vibe v41 Containerization timeout
 
 - User screenshot v41 shows host build killed after12min at Containerization; not a confirmed compile/auth error. Vibe management get_build_logs exact project/version41 returns PROJECT_NOT_FOUND, so hosted detailed phase root cause unknown.

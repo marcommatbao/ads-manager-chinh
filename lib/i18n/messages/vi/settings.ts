@@ -2,7 +2,7 @@
 export const settings = {
   // [ĐỀ XUẤT — chờ duyệt] Meta saved configuration is not auth evidence.
   "settings.meta.savedUntested": "Đã lưu cấu hình Meta. Chưa xác minh kết nối; hãy bấm Kiểm tra kết nối.",
-  "settings.meta.savedRestartConflict": "Đã lưu cấu hình Meta, chưa xác minh kết nối. Cấu hình hạ tầng khác có thể thắng sau khi khởi động lại; cần xử lý xung đột trước khi coi là bền vững.",
+  "settings.meta.savedRestartConflict": "Đã lưu cấu hình Meta, chưa xác minh kết nối. Cấu hình Meta đã lưu hợp lệ được ưu tiên sau khi khởi động lại khi tệp cài đặt và khóa mã hóa vẫn khả dụng.",
   "settings.reconciliation.select": "Chọn kết luận từ bằng chứng đã kiểm tra",
   "settings.reconciliation.migrationBlocked": "Không có định danh kỳ lịch cho lease cũ. Chặn chạy lại; cần đối soát ngoại tuyến, không xóa hàng hoặc thay DB.",
   "settings.reconciliation.title": "Đối soát vận hành",

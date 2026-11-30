@@ -8,8 +8,9 @@ import { applyGoogleSaved } from "./google-credentials"
 //      Mắt Bão không lộ vì Coolify đặt sẵn biến — biến môi trường được ưu tiên).
 //   2. google-settings.json lưu `customerIdMBC` (chữ hoa) nhưng lúc khởi động đọc `customerIdMbc` → mã khách hàng dán ở Cài đặt
 //      không bao giờ được nạp lại sau khởi động.
-// Non-Google providers remain env-first. Google settings are authoritative when present.
+// Meta and Google saved credentials are authoritative; other providers remain env-first.
 
+import { decodeMetaCredentials } from "./meta-credentials"
 import { decryptFields } from "@/lib/crypto/data-encryption"
 import { markFromSettings } from "./env-origin"
 import { SERVICE_KEYS, SERVICE_KEYS_FILE } from "./service-keys-def"
@@ -52,10 +53,10 @@ const ID_RE = /^[A-Z][A-Z0-9_]{1,15}$/
  */
 export function applySaved(files: Record<string, unknown>, env: Record<string, string | undefined>, suffixOf: (co: string) => string | null): string[] {
   const set: string[] = []
-  const put = (name: string, v: unknown) => {
+  const put = (name: string, v: unknown, authoritative = false) => {
     if (typeof v !== "string") return
     const s = v.trim()
-    if (!s || env[name]) return
+    if (!s || (!authoritative && env[name])) return
     env[name] = s; set.push(name)
     if (env === process.env) markFromSettings(name) // Đợt 24a: lưu lại ở Cài đặt sau đó được ghi đè ngay
   }
@@ -68,8 +69,8 @@ export function applySaved(files: Record<string, unknown>, env: Record<string, s
     const raw = files[src.file]
     if (!raw || typeof raw !== "object") continue
     let saved: Record<string, unknown>
-    try { saved = decryptFields(raw as Record<string, unknown>, src.encrypted) } catch { continue } // sai khoá giải mã → bỏ cả tệp, không gán rác
-    for (const [field, name] of Object.entries(src.map)) put(name, saved[field])
+    try { saved = src.file === "meta-settings.json" ? decodeMetaCredentials(raw) : decryptFields(raw as Record<string, unknown>, src.encrypted) } catch { continue } // sai khoá giải mã → bỏ cả tệp, không gán rác
+    for (const [field, name] of Object.entries(src.map)) put(name, saved[field], src.file === "meta-settings.json")
   }
   for (const p of PER_COMPANY) {
     if (p.file === "google-settings.json") continue

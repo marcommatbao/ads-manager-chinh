@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -6,12 +6,17 @@ import { applySaved } from "@/lib/settings/saved-credentials";
 import { effectiveGoogleEnv, saveGoogleCredentials, readGoogleCredentials } from "@/lib/settings/google-credentials";
 vi.mock("@/lib/companies", () => ({ companyDef: (co: string) => ({ envSuffix: co === "NEWCO" ? "NEW" : co }) }));
 const dirs: string[] = [];
+beforeEach(() => {
+  for (const name of ["DEVELOPER_TOKEN", "CLIENT_ID", "CLIENT_SECRET", "REFRESH_TOKEN", "CUSTOMER_ID_MBC", "CUSTOMER_ID_MBI", "LOGIN_CUSTOMER_ID"]) {
+    vi.stubEnv(`GOOGLE_ADS_${name}`, undefined);
+  }
+});
 afterEach(() => { vi.unstubAllEnvs(); for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
 const file = () => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), "google-admin-")); dirs.push(dir); return path.join(dir, "google.json"); };
-it("leaves bootstrap and other provider env-first behavior unchanged when Google is absent", () => {
+it("leaves Google bootstrap and unrelated providers env-first while Meta is settings-first", () => {
   const env = { GOOGLE_ADS_CLIENT_ID: "bootstrap", META_ACCESS_TOKEN: "infra-meta", GEMINI_API_KEY: "infra-ai" };
   applySaved({ "meta-settings.json": { accessToken: "saved-meta" }, "gemini-settings.json": { apiKey: "saved-ai" } }, env, co => co);
-  expect(env).toEqual({ GOOGLE_ADS_CLIENT_ID: "bootstrap", META_ACCESS_TOKEN: "infra-meta", GEMINI_API_KEY: "infra-ai" });
+  expect(env).toEqual({ GOOGLE_ADS_CLIENT_ID: "bootstrap", META_ACCESS_TOKEN: "saved-meta", GEMINI_API_KEY: "infra-ai" });
   vi.stubEnv("GOOGLE_ADS_CLIENT_ID", "bootstrap");
   expect(effectiveGoogleEnv(file()).GOOGLE_ADS_CLIENT_ID).toBe("bootstrap");
 });

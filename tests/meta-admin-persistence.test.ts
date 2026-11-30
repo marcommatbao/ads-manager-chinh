@@ -2,12 +2,15 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
+
+const root = process.cwd();
 
 const mocks = vi.hoisted(() => ({ audit: vi.fn(), user: vi.fn(async () => ({ id: "admin" })) }));
 vi.mock("@/lib/auth", () => ({ getCurrentUser: mocks.user }));
 vi.mock("@/lib/settings/guards", () => ({ guardViewCredentials: () => null, guardEditCredentials: () => null }));
 vi.mock("@/lib/settings/audit", () => ({ writeAuditEntry: mocks.audit }));
-vi.mock("@/lib/companies", () => ({ companyIds: () => [], companyLabel: (id: string) => id }));
+vi.mock("@/lib/companies", () => ({ companyDef: () => null, companyIds: () => [], companyLabel: (id: string) => id }));
 let dir: string;
 let file: string;
 const fields = ["accessToken", "appSecret"] as const;
@@ -23,6 +26,8 @@ beforeEach(() => {
   fs.mkdirSync(path.dirname(file));
   vi.spyOn(process, "cwd").mockReturnValue(dir);
   vi.stubEnv("DATA_ENCRYPTION_KEY", Buffer.alloc(32, 1).toString("base64"));
+  vi.stubEnv("META_APP_ID", "8888");
+  vi.stubEnv("META_AD_ACCOUNT_ID", "9999999999");
   vi.stubEnv("META_ACCESS_TOKEN", "old-infra-token");
   vi.stubEnv("META_APP_SECRET", "unchanged-infra-secret");
   vi.stubGlobal("fetch", vi.fn(() => { throw new Error("Provider calls forbidden"); }));
@@ -43,7 +48,7 @@ it("persists encrypted before applying a trimmed token; reloads and reports conf
   await seed();
   const route = await import("@/app/api/settings/meta/route");
   const res = await route.POST(request({ accessToken: "  replacement-token  " }));
-  expect(await res.json()).toMatchObject({ ok: true, persisted: true, source: "settings", restartConflict: true, authentication: "not_verified" });
+  expect(await res.json()).toMatchObject({ ok: true, persisted: true, source: "settings", restartConflict: false, authentication: "not_verified" });
   expect(process.env.META_ACCESS_TOKEN).toBe("replacement-token");
   expect(process.env.META_APP_SECRET).toBe("unchanged-infra-secret");
   expect((await import("@/lib/settings/env-origin")).isFromSettings("META_ACCESS_TOKEN")).toBe(true);
@@ -104,5 +109,54 @@ it("masked echo is a no-op and keeps existing connected metadata", async () => {
   const route = await import("@/app/api/settings/meta/route");
   expect(await (await route.POST(request({ accessToken: " old-****oken " }))).json()).toMatchObject({ ok: true, persisted: false });
   expect(fs.readFileSync(file, "utf8")).toBe(previous);
-  expect(await (await route.GET()).json()).toMatchObject({ source: "environment", restartConflict: true, connected: { accessToken: true } });
+  expect(await (await route.GET()).json()).toMatchObject({ source: "environment", restartConflict: false, startupConflict: true, connected: { accessToken: true } });
+});
+
+
+it("repeated saves survive cold startup over old infrastructure, with the saved account/token binding", async () => {
+  const route = await import("@/app/api/settings/meta/route");
+  for (const token of ["replacement-one", "replacement-two"]) {
+    expect(await (await route.POST(request({ accessToken: token, adAccountId: "act_1234567890" }))).json())
+      .toMatchObject({ persisted: true, source: "settings", restartConflict: false, startupConflict: false });
+    const cold = JSON.parse(execFileSync(process.execPath, [path.join(root, "tests/fixtures/meta-credentials-child.cjs"), root, file, token], {
+      env: { NODE_ENV: "test", DATA_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("base64"),
+        META_ACCESS_TOKEN: "old-infra-token", META_AD_ACCOUNT_ID: "9999999999", META_APP_SECRET: "unchanged-infra-secret" },
+      encoding: "utf8", timeout: 15000,
+    }));
+    expect(cold).toEqual({ tokenMatches: true, accountMatches: true, settingsOrigin: true, fallbackSecretMatches: true });
+  }
+  // Simulate a fresh process with the original infrastructure variables and no origin marks.
+  vi.stubEnv("META_ACCESS_TOKEN", "old-infra-token");
+  vi.stubEnv("META_AD_ACCOUNT_ID", "9999999999");
+  delete (globalThis as { __adsSettingsEnv?: Set<string> }).__adsSettingsEnv;
+  vi.resetModules();
+  const { applySavedCredentials } = await import("@/lib/settings/saved-credentials");
+  expect(await applySavedCredentials()).toEqual(expect.arrayContaining(["META_ACCESS_TOKEN", "META_AD_ACCOUNT_ID"]));
+  expect(process.env.META_ACCESS_TOKEN).toBe("replacement-two");
+  expect(process.env.META_AD_ACCOUNT_ID).toBe("1234567890");
+  const restarted = await import("@/app/api/settings/meta/route");
+  expect(await (await restarted.GET()).json()).toMatchObject({
+    source: "settings", restartConflict: false, startupConflict: false, adAccountId: "act_1234567890",
+    authentication: "not_verified", connected: { accessToken: true, adAccountId: true },
+  });
+});
+
+
+it.each(["missing", "corrupt", "masked", "invalid-object", "wrong-key"])("startup %s settings keeps infrastructure fallback and safe GET", async failure => {
+  if (failure === "corrupt") fs.writeFileSync(file, "{broken");
+  if (failure === "masked") fs.writeFileSync(file, JSON.stringify({ accessToken: "old-****oken", adAccountId: "1234567890" }));
+  if (failure === "invalid-object") fs.writeFileSync(file, JSON.stringify({ accessToken: {}, adAccountId: "1234567890" }));
+  if (failure === "wrong-key") {
+    await seed();
+    vi.stubEnv("DATA_ENCRYPTION_KEY", Buffer.alloc(32, 2).toString("base64"));
+    vi.resetModules();
+  }
+  vi.stubEnv("META_AD_ACCOUNT_ID", "9999999999");
+  const { applySavedCredentials } = await import("@/lib/settings/saved-credentials");
+  expect(await applySavedCredentials()).toEqual([]);
+  expect(process.env.META_ACCESS_TOKEN).toBe("old-infra-token");
+  expect(process.env.META_AD_ACCOUNT_ID).toBe("9999999999");
+  const route = await import("@/app/api/settings/meta/route");
+  expect(await (await route.GET()).json()).toMatchObject({ source: "environment", restartConflict: false,
+    startupConflict: false, adAccountId: "act_9999999999", authentication: "not_verified" });
 });

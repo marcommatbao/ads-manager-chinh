@@ -10,7 +10,8 @@ import { writeFileAtomicSync } from "@/lib/fs-atomic";
 import path from "path";
 import { cleanCompanyMap, envSuffix } from "@/lib/settings/company-ids";
 import { companyIds, companyLabel } from "@/lib/companies";
-import { isFromSettings, markFromSettings, setByInfra } from "@/lib/settings/env-origin";
+import { isFromSettings, markFromSettings } from "@/lib/settings/env-origin";
+import { decodeMetaCredentials } from "@/lib/settings/meta-credentials";
 
 const SETTINGS_PATH = path.resolve(process.cwd(), "data/meta-settings.json");
 
@@ -30,7 +31,7 @@ function readSettings(): MetaSettings {
   try {
     if (fs.existsSync(SETTINGS_PATH)) {
       const raw = JSON.parse(fs.readFileSync(SETTINGS_PATH, "utf8")) as MetaSettings;
-      return decryptFields(raw, ENCRYPTED_FIELDS);
+      return { ...raw, ...decodeMetaCredentials(raw) };
     }
   } catch { /* ignore */ }
   return {};
@@ -48,15 +49,15 @@ function readSettingsForWrite(): ReturnType<typeof readSettings> {
   return decoded;
 }
 
-// Keep the original infra value server-side even after this process applies an admin save.
-let infraAccessToken: string | undefined;
+// Startup applies valid saved fields over infrastructure. A running process may
+// still differ before startup applies them; that is not a restart conflict.
 function tokenMetadata(savedToken?: string) {
-  const infra = infraAccessToken ?? (setByInfra("META_ACCESS_TOKEN") ? process.env.META_ACCESS_TOKEN : undefined);
   const current = process.env.META_ACCESS_TOKEN || savedToken;
   return {
     configured: !!current,
     source: process.env.META_ACCESS_TOKEN ? (isFromSettings("META_ACCESS_TOKEN") ? "settings" : "environment") : savedToken ? "settings" : "none",
-    restartConflict: !!infra && !!savedToken && infra !== savedToken,
+    restartConflict: false,
+    startupConflict: !!process.env.META_ACCESS_TOKEN && !!savedToken && process.env.META_ACCESS_TOKEN !== savedToken,
     authentication: "not_verified",
   };
 }
@@ -68,7 +69,6 @@ async function saveSettings(settings: MetaSettings) {
     // A failed read, encryption or atomic rename must leave runtime untouched.
     const toWrite = encryptFields(merged, ENCRYPTED_FIELDS);
     writeFileAtomicSync(SETTINGS_PATH, JSON.stringify(toWrite, null, 2));
-    if (setByInfra("META_ACCESS_TOKEN")) infraAccessToken ??= process.env.META_ACCESS_TOKEN;
     for (const [field, name] of [["accessToken", "META_ACCESS_TOKEN"], ["adAccountId", "META_AD_ACCOUNT_ID"], ["appId", "META_APP_ID"], ["appSecret", "META_APP_SECRET"]] as const) {
       if (settings[field]) {
         process.env[name] = settings[field];
