@@ -4,7 +4,7 @@ Source: user provided Google/Meta URLs and explicitly selected **Cho phép pilot
 
 ## Exact targets and bounds
 
-- Google company MBC, customer `2190685994`, campaign `24313955251`, ad group `199403500023`, reference ad `826652768597`: add and remove **at most one test keyword**. No budget/targeting/other entity changes. Google declared OAuth probe returned HTTP401 earlier; current effective admin credentials and target membership remain unverified.
+- Google company MBC, customer `2190685994`, campaign `24313955251`, ad group `199403500023`, reference ad `826652768597`: add and remove **at most one test keyword**. No budget/targeting/other entity changes. Earlier declared OAuth probe on the separate Coolify configuration returned401; it does not establish the current Vibe Host credential state. User subsequently supplied successful Vibe ADS connector campaign read (see below); ad-group/Planner/write access remain unverified.
 - Meta account `4109242709312785`, campaign `120252872171050736`, ad set `120252872171060736`, reference ad `120252872171070736`: pause then restore ACTIVE only this ad set, subject to current state/last-active/policy/claim/runtime checks. No budget/targeting/other entity changes.
 
 ## Corrected identity and read evidence
@@ -18,6 +18,12 @@ Bounded Meta GET verified ad belongs to exact account/campaign/adset. Campaign/a
 No provider writes performed **by this Claude Code session**. User subsequently reported successful pause/undo through the deployed ADS connector; see outcome below. Existing new runtime attestors remain null and Meta conditional submit adapter refuses; neither user authorization nor this legacy connector pilot attests the new R4 implementation. Do not repeat the completed pause as a shortcut. Runtime mount/shared-authority/adapter contract qualification and Google auth remain release gates. These are real active campaigns; do not label them sandbox because app is staging.
 
 No tokens, secrets or raw provider payloads retained here. Credentials used server-side only for bounded reads. Re-read state immediately before any subsequently qualified pilot, preserve exact restore state, audit outcomes/uncertainty and never blindly retry.
+
+## Google Vibe Host read evidence — 2026-11-30
+
+User supplied screenshot/output from ADS connector `get_entity_state` at reported10:49 VN: platform google/company MBC, campaign `24313955251`, actual customer `2190685994`, parent null, status numeric2 (ENABLED in installed SDK), currency VND, source `google_ads_exact_query`. Tool reportedly performed read only, no proposals/mutations. This is USER-SUPPLIED LIVE CONNECTOR EVIDENCE, not an independent API call from this session; it verifies successful campaign reading on the intended Vibe Host at that time. Do not continue diagnosing that host as invalid_client based on earlier separate Coolify bootstrap probe. Do not replace credentials unnecessarily.
+
+Remaining: verify exact adgroup `199403500023` belongs to campaign/customer, current local write readiness separately from provider write permission, Planner targeting/metrics, session save/export and runtime execution qualification. Existing MCP positive-keyword-add tool is not present; never substitute `propose_negative_keywords` for a positive-keyword pilot. No new Google mutation authorized beyond previously scoped one addition/removal; no mutation has been evidenced here.
 
 ## Meta pilot outcome — reported execution / independently observed final state
 
