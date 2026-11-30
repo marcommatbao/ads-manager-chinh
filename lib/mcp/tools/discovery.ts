@@ -7,7 +7,7 @@ import { discoverySchema, DiscoveryError } from '@/lib/keyword-discovery/schema'
 import { createSession, verifySession } from '@/lib/keyword-discovery/sessions';
 import type { DiscoverySession } from '@/types/keyword-discovery';
 
-const limitSchema = z.number().int().min(1).max(50).default(50);
+const limitSchema = z.number().int().min(1).max(50).default(50).describe('Candidate output limit: integer 1–50, default 50. Truncates returned output only; not a processing cap.');
 // safeExtend preserves the original date-range refinement as well as every field constraint.
 const discoverInput = discoverySchema.safeExtend({ limit: limitSchema });
 const sessionInput = z.object({
@@ -54,7 +54,17 @@ function view(session: DiscoverySession, limit: number) {
         bidLow: c.historical.bidLow, bidHigh: c.historical.bidHigh, closeVariants: strings(c.historical.closeVariants),
       }, reasons: strings(c.reasons),
     })),
-    counts: { total: s.candidates.length, returned: Math.min(limit, s.candidates.length), seeds: { requested: s.seedCounts.requested, processed: s.seedCounts.processed } },
+    counts: { total: s.candidates.length, returned: Math.min(limit, s.candidates.length), seeds: {
+      requested: s.seedCounts.requested, processed: s.seedCounts.processed, totalPlanned: s.seedCounts.requested,
+      userProvided: s.seedCounts.userProvided ?? null, autoAdded: s.seedCounts.autoAdded ?? null,
+      definitions: {
+        requested: 'Legacy name for totalPlanned; not the user input count.',
+        totalPlanned: 'Total deduplicated seeds planned after inventory auto expansion, including when Planner is blocked.',
+        userProvided: 'Deduplicated user input seeds; null when unknown in legacy sessions.',
+        autoAdded: 'Seeds added from inventory; null when unknown in legacy sessions.',
+        processed: 'Seeds submitted in a successful Planner response; zero when context blocks Planner or the request fails.',
+      },
+    } },
     truncated: s.candidates.length > limit, limitations: strings(s.limitations),
     capabilities: { readOnly: true, apply: false },
   };

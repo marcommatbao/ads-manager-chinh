@@ -8,6 +8,12 @@ import type { MessageKey } from '@/lib/i18n/messages';
 import type { DiscoverySnapshot, DiscoverySession, DiscoveryHistoryItem } from '@/types/keyword-discovery';
 import type { TargetList } from '@/lib/keyword-discovery/targets';
 
+/** Legacy snapshots deliberately show unknown origins instead of reconstructing them. */
+export function DiscoverySeedCounts({ counts }: { counts: DiscoverySnapshot['seedCounts'] }) {
+  const t = useT();
+  return <span>{t('google.discovery.userProvided')}: {counts.userProvided ?? t('google.discovery.unknown')} · {t('google.discovery.autoAdded')}: {counts.autoAdded ?? t('google.discovery.unknown')} · {t('google.discovery.totalPlanned')}: {counts.requested} · {t('google.discovery.processed')}: {counts.processed}</span>;
+}
+
 export function KeywordDiscoveryPanel({ company, from, to, campaigns }: { company: string; from: string; to: string; campaigns: { id: string; name: string }[] }) {
   // Remount on scope changes: stale results/selections never travel to a new company/range.
   return <DiscoveryForm key={`${company}:${from}:${to}`} {...{ company, from, to, campaigns }} />;
@@ -147,7 +153,7 @@ function DiscoveryForm({ company, from, to, campaigns }: { company: string; from
       {session?.archived ? <p role="status">{label('archived')}</p> : session && <div className="space-y-2"><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={confirmArchive} disabled={busy || dirty} onChange={e => setConfirmArchive(e.target.checked)} />{label('confirmArchive')}</label><Button variant="outline" type="button" disabled={busy || dirty || !confirmArchive} onClick={archive}>{label('archive')}</Button></div>}
       {dirty && <p role="status">{label('unsaved')}</p>}
       <p className="text-sm">{snapshot.context.campaignName} ({snapshot.context.campaignStatus}) → {snapshot.context.targetName} ({snapshot.context.targetStatus}) · {snapshot.context.currency ?? label('unknown')} · {snapshot.context.timezone ?? label('unknown')} · {snapshot.readAt}</p>
-      <p className="text-xs text-muted-foreground">{label('targeting')}: {snapshot.context.locations.join(', ') || label('unknown')} / {snapshot.context.languages.join(', ') || label('unknown')} / {snapshot.context.network ?? label('unknown')} · {snapshot.seedCounts.processed}/{snapshot.seedCounts.requested} {label('processed')}</p>
+      <p className="text-xs text-muted-foreground">{label('targeting')}: {snapshot.context.locations.join(', ') || label('unknown')} / {snapshot.context.languages.join(', ') || label('unknown')} / {snapshot.context.network ?? label('unknown')} · <DiscoverySeedCounts counts={snapshot.seedCounts} /></p>
       {snapshot.partial && <p role="status" className="text-sm text-muted-foreground">{label('partial')}</p>}
       <details className="text-xs"><summary className="cursor-pointer">{label('evidence')}</summary><ul className="space-y-1 mt-2">{Object.entries(snapshot.sources).map(([key, source]) => <li key={key}>{label(`source.${key}`)}: {label(`quality.${source.quality}`)} · {source.readAt} · {source.reasons.map(reason => label(`reason.${reason}`)).join('; ')}</li>)}</ul><p className="mt-2">{label('limitations')}</p></details>
       <Button variant="outline" type="button" disabled={busy || dirty || !session || !selected.size} onClick={download}><Download className="size-4" />{label('export')} ({selected.size})</Button>

@@ -90,3 +90,13 @@ it('refuses session capacity while keeping every existing scoped session', async
   await expect(store.create(data, binding, 'actor', 'key')).rejects.toMatchObject({ code: 'STORE_CAPACITY' });
   expect(await store.list('MBC', binding)).toHaveLength(discoveryPolicy.maxSessions);
 });
+
+it.each([false, true])('reopens and exports persisted origin counts, including legacy absence (new=%s)', async withOrigins => {
+  const seedCounts = withOrigins ? { requested: 18, processed: 0, userProvided: 2, autoAdded: 16 } : { requested: 18, processed: 0 };
+  const first = await store.create({ ...data, seedCounts }, binding, 'actor', 'key');
+  const reopened = await new DiscoveryStore(file, () => now).get('MBC', first.id, binding);
+  expect(reopened.snapshot.seedCounts).toEqual(seedCounts);
+  const selected = await store.select('MBC', first.id, binding, 1, ['1'], 'actor');
+  expect(exportSelected(selected.snapshot, new Set(selected.selectedIds))).toContain('SUM');
+  expect((await store.get('MBC', first.id, binding)).snapshot.seedCounts).toEqual(seedCounts);
+});

@@ -10,7 +10,14 @@ export interface Candidate {
   observed: Omit<Observed, 'text'> | null; historical: Omit<Historical, 'text'> | null; reasons: string[];
 }
 export interface DiscoveryContext { company: string; customerId: string; campaignId: string; campaignName: string; campaignStatus: string; targetId: string; targetName: string; targetStatus: string; currency: string | null; timezone: string | null; locations: string[]; excludedLocations: string[]; languages: string[]; network: 'GOOGLE_SEARCH' | 'GOOGLE_SEARCH_AND_PARTNERS' | null }
-export interface DiscoverySnapshot { input: DiscoveryInput; context: DiscoveryContext; readAt: string; partial: boolean; sources: Record<'inventory' | 'observed' | 'negatives' | 'targeting' | 'planner', Source>; candidates: Candidate[]; limitations: string[]; capabilities: { readOnly: true; apply: false }; seedCounts: { requested: number; processed: number } }
+export interface DiscoverySnapshot { input: DiscoveryInput; context: DiscoveryContext; readAt: string; partial: boolean; sources: Record<'inventory' | 'observed' | 'negatives' | 'targeting' | 'planner', Source>; candidates: Candidate[]; limitations: string[]; capabilities: { readOnly: true; apply: false }; seedCounts: {
+  /** Total planned seeds after deduplication and inventory expansion (legacy name). */
+  requested: number;
+  /** Seeds submitted in a successful Planner response; zero when blocked or failed. */
+  processed: number;
+  /** Deduplicated user seeds and inventory additions; absent in legacy snapshots. */
+  userProvided?: number; autoAdded?: number;
+} }
 
 /** Public view: internal connection digest and actor never leave the server. */
 export interface DiscoverySession {

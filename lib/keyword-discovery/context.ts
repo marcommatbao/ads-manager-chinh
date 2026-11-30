@@ -16,7 +16,14 @@ export async function readContext(p: ReadProvider, input: DiscoveryInput): Promi
       if (c?.location?.geo_target_constant) (c.negative ? context.excludedLocations : context.locations).push(String(c.location.geo_target_constant));
       if (c?.language?.language_constant && !c.negative) context.languages.push(String(c.language.language_constant));
     }
-    if ((!context.locations.length || context.locations.length > 10) || context.languages.length !== 1 || context.excludedLocations.length || !context.network) targeting.reasons.push('PLANNER_TARGETING_UNSUPPORTED');
+    const unsupported: string[] = [];
+    if (!context.locations.length) unsupported.push('PLANNER_INCLUDED_LOCATIONS_MISSING');
+    if (context.locations.length > 10) unsupported.push('PLANNER_INCLUDED_LOCATIONS_TOO_MANY');
+    if (!context.languages.length) unsupported.push('PLANNER_LANGUAGE_MISSING');
+    if (context.languages.length > 1) unsupported.push('PLANNER_MULTIPLE_LANGUAGES');
+    if (context.excludedLocations.length) unsupported.push('PLANNER_EXCLUDED_LOCATIONS_UNSUPPORTED');
+    if (!context.network) unsupported.push('PLANNER_NETWORK_UNKNOWN');
+    if (unsupported.length) targeting.reasons.push('PLANNER_TARGETING_UNSUPPORTED', ...unsupported);
   } catch { targeting.reasons.push('TARGETING_UNAVAILABLE'); }
   if (targeting.reasons.length) targeting.quality = 'partial';
   return { context, targeting };

@@ -1,5 +1,11 @@
 # AdsCommand — Implementation log
 
+## 2026-11-30 — Discovery Planner context and seed diagnostics
+
+- User supplied successful live Claude discovery create/readback, with Planner blocked and ambiguous requested18 for2 user seeds. Added distinct targeting reasons for missing/excess included locations, missing/multiple languages, exclusions and unknown network, preserving aggregate reasons and all existing Planner guards. No language splitting, exclusion dropping or provider calls introduced.
+- New snapshots distinguish deduplicated userProvided/autoAdded from legacy requested=total planned and processed=successful Planner inputs. MCP includes definitions/totalPlanned; UI labels the counts and treats legacy origins as unknown. Optional persisted fields preserve legacy reopen/export. Schema explicitly describes targetId as ad-group ID, inventory seed expansion and output-only limit.
+- Main independently verified **106 PASS/0 failed/0 skipped** across focused discovery/MCP suites, including2+16=18/processed0/no Planner call for multi-language/exclusion fixture, serialized descriptions and legacy compatibility; focused lint0/diff-check clean. TypeScript verification and final recheck completed exit0. No production build, browser acceptance or live provider probe in this patch.
+
 ## 2026-11-30 — Authenticated runtime MCP registration diagnostics
 
 - Added Super-Admin-only, password-change-gated `/api/settings/claude/diagnostics` and settings button. Uses actual `buildMcpServer` with SDK in-memory transport and `listTools`, no duplicate manifest, persisted key, provider calls or tool execution. Response is no-store and excludes identity/credentials. This measures current server registration, not external `/api/mcp` authentication/transport, Claude cache, exact deployed SHA or provider readiness.

@@ -58,6 +58,11 @@ describe('discovery MCP bridge over SDK', () => {
       expect(tools[1].annotations?.readOnlyHint).toBe(true);
       expect(JSON.stringify(tools[0].inputSchema)).toContain('50');
       expect(JSON.stringify(tools[0].inputSchema)).toContain('seeds');
+      const properties = tools[0].inputSchema.properties as Record<string, { description?: string }>;
+      expect(properties.targetId.description).toContain('Google Search ad group ID under campaignId');
+      expect(properties.seeds.description).toContain('automatically expand');
+      expect(properties.limit.description).toContain('integer 1–50, default 50');
+      expect(properties.limit.description).toContain('not a processing cap');
     } finally { await h.close(); }
   });
   it('allows read-key analysis only, bounds provenance and preserves unavailable metrics without mutating session', async () => {
@@ -73,6 +78,8 @@ describe('discovery MCP bridge over SDK', () => {
       expect(out.candidates).toHaveLength(50);
       expect(out.counts).toMatchObject({ total: 75, returned: 50 });
       expect(out.truncated).toBe(true);
+      expect(out.counts.seeds).toMatchObject({ requested: 1, totalPlanned: 1, processed: 1, userProvided: null, autoAdded: null });
+      expect(out.counts.seeds.definitions.requested).toContain('not the user input count');
       expect(out.candidates[0]).toMatchObject({ sources: ['observed_query'], observed: { clicks: null, conversions: null, cost: null }, historical: null });
       expect(out.sources.planner).toEqual(source);
       expect(out.capabilities).toEqual({ readOnly: true, apply: false });
@@ -133,6 +140,16 @@ describe('discovery MCP bridge over SDK', () => {
       const archived = payload(await h.client.callTool({ name: 'get_keyword_discovery_session', arguments: { company: 'MBC', id: 'session-1' } }));
       expect(archived).toMatchObject({ archived: true, stale: true, capabilities: { readOnly: true, apply: false } });
       expect(JSON.stringify(archived)).not.toContain('NEVER_EXPOSE');
+    } finally { await h.close(); }
+  });
+  it('exposes origin counts and total even when Planner processes zero', async () => {
+    const session = fixture();
+    Object.assign(session.snapshot.seedCounts, { requested: 18, processed: 0, userProvided: 2, autoAdded: 16 });
+    vi.mocked(createSession).mockResolvedValueOnce(session as never);
+    const h = await harness();
+    try {
+      const out = payload(await h.client.callTool({ name: 'discover_search_keywords', arguments: input }));
+      expect(out.counts.seeds).toMatchObject({ requested: 18, totalPlanned: 18, processed: 0, userProvided: 2, autoAdded: 16 });
     } finally { await h.close(); }
   });
   it('reads a bounded revision without creating a session', async () => {
