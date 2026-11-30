@@ -22,7 +22,7 @@ export default function ClaudeSettingsPage() {
   const [secret, setSecret] = useState<string | null>(null)
   const [copied, setCopied] = useState<string | null>(null)
   const [settings, setSettings] = useState<Settings | null>(null)
-  const [diagnostic, setDiagnostic] = useState<{ serverVersion: string; manifest: { toolCount: number; discoveryPresent: Record<string, boolean> } } | null>(null)
+  const [diagnostic, setDiagnostic] = useState<{ serverVersion: string; manifest: { toolCount: number; discoveryPresent: Record<string, boolean>; schemaDescriptions?: Record<string, string | null> } } | null>(null)
   const [diagnosticBusy, setDiagnosticBusy] = useState(false)
   const [diagnosticError, setDiagnosticError] = useState(false)
   async function diagnose() {
@@ -109,6 +109,7 @@ export default function ClaudeSettingsPage() {
           {diagnostic && <>
             <p>{t("settings.claude.diagnostics.result", { count: diagnostic.manifest.toolCount, version: diagnostic.serverVersion })}</p>
             <p>{t("settings.claude.diagnostics.missing")}: {Object.entries(diagnostic.manifest.discoveryPresent).filter(([, present]) => !present).map(([name]) => name).join(", ") || t("settings.claude.diagnostics.none")}</p>
+            {diagnostic.manifest.schemaDescriptions && <dl className="space-y-1 break-words">{Object.entries(diagnostic.manifest.schemaDescriptions).map(([name, description]) => <div key={name}><dt className="font-medium">{name}</dt><dd>{description ?? "—"}</dd></div>)}</dl>}
           </>}
         </div>
       </section>}

@@ -29,10 +29,18 @@ export async function GET() {
     await client.connect(clientTransport)
     const { tools } = await client.listTools()
     const present = (name: string) => tools.some(tool => tool.name === name && tool.inputSchema.type === "object" && !!tool.inputSchema.properties)
+    const discoveryTool = tools.find(tool => tool.name === "discover_search_keywords")
+    const properties = discoveryTool?.inputSchema.properties ?? {}
+    const schemaDescriptions = Object.fromEntries(["targetId", "seeds", "limit"].map(name => {
+      const field = properties[name]
+      const description = field && typeof field === "object" && "description" in field && typeof field.description === "string" ? field.description : null
+      return [name, description]
+    }))
     return NextResponse.json({
       serverVersion: client.getServerVersion()?.version,
       manifest: {
         toolCount: tools.length,
+        schemaDescriptions,
         toolNames: tools.map(tool => tool.name).sort(),
         discoveryPresent: {
           discover_search_keywords: present("discover_search_keywords"),
