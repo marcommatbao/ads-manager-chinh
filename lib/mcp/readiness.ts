@@ -1,5 +1,6 @@
 // Bounded, read-only MCP observations. No mutation/proposal dependencies.
 import { z } from "zod"
+import { classifyMetaAuthError } from "@/lib/meta/auth-error"
 import type { McpContext } from "./auth"
 import { readSettings, writesToday } from "./store"
 import { hasPermission } from "@/lib/permissions"
@@ -33,8 +34,11 @@ export function writeReadiness(ctx: McpContext) {
 
 /** Only structured provider timing is accepted; unknown timing stays null. Never retry. */
 export function providerReadError(error: unknown): ToolError {
+  const auth = classifyMetaAuthError(error)
+  if (auth) return new ToolError(JSON.stringify(auth))
   const e = error as { code?: unknown; status?: unknown; message?: unknown; retryAfterSeconds?: unknown; error?: { code?: unknown }; headers?: { get?: (key: string) => string | null } }
-  const code = e?.error?.code ?? e?.code
+  const responseError = (error as { response?: { data?: { error?: { code?: unknown } } } } | null)?.response?.data?.error
+  const code = responseError?.code ?? e?.error?.code ?? e?.code
   const limited = code === 613 || code === "613" || e?.status === 429 || /(?:#613\b|\(#613\))/.test(String(e?.message ?? ""))
   if (limited) {
     const raw = e?.retryAfterSeconds ?? e?.headers?.get?.("retry-after")

@@ -1,5 +1,12 @@
 # AdsCommand — Implementation log
 
+## 2026-11-30 — User runtime logs identify Meta revoked session
+
+- User supplied startup logs Ready/settings key names loaded/checks0 and NBA dry_run, not source SHA or proof whole app read-only. At04:30Z structured Meta190/subcode460 errors confirm invalidated-session category; subsequent prior pilot does not attest current token validity. No token/Google credential replacement or job stop performed.
+- Added structured classifier, safe MCP reconnect_required diagnostics, Meta checker auth-header request/fixed messages/account binding. No global retry/transport rewrite; upstream plain Error may still lose code/subcode, then unknown rather than guessing from message.
+- Main focused auth/MCP/registration **46 PASS/0 failed**, lint0/GAQL0; full regression **1051 PASS/0 failed/71 skipped**, TypeScript exit0. Planner live remains blocked on authenticated tools/list/deployed revision visibility; runtime log alone does not prove discovery deployed. User told secure admin Meta reconnect is required, not retry or encryption reset.
+
+
 ## 2026-11-30 — Successful live Google reads → keyword discovery MCP bridge
 
 - User supplied intended Vibe ADS connector successful campaign and adgroup reads: account2190685994/campaign24313955251/adgroup199403500023, ENABLED/VND. Readiness local gates open; not provider-write proof. Earlier Coolify bootstrap invalid_client does not describe current Vibe connection. No credential replacement or further live mutation.

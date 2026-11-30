@@ -22,6 +22,12 @@ Main local fixture/contract run: `mcp-discovery`, `keyword-discovery-planner`, `
 
 NOT RUN LIVE. Campaign/adgroup successful reads are user-supplied connector evidence, not Planner authorization/response. Discovery can use inventory seeds up to20 and save a local analysis session. Planner source may be skipped, unavailable or partial; nonempty inventory candidates do not prove Planner response.
 
+## User-supplied startup/runtime log evidence
+
+User supplied runtime logs for30/11/2026: Next Ready/startup completed, Google setting key NAMES loaded, missingRequired0/warnings0, nbaMode dry_run. This does not provide source SHA or prove Planner/authenticated tools/list. Key presence/startup-check success is not provider authentication.
+
+At04:30Z the supplied logs explicitly show Meta `code190/subcode460` session invalidated (password/security-session change); NBA/fatigue/insights Meta readers fail. This is auth failure, not rate limit. It is independent of Google Planner; do not change Google credentials from these logs. Job-health ok indicates schedule/run evidence, not proof Meta data is healthy. Legacy side-effect jobs still appear, so NBA dry_run does not mean every job is read-only. No token rotation/job pause performed here; restore Meta via secure admin reconnection and verify fresh read, not by retrying invalid token.
+
 ## Required missing evidence
 
 1. Authenticated raw tools/list on the exact endpoint/principal (name-set/schema, not only count).
