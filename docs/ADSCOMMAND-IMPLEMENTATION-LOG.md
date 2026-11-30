@@ -1,5 +1,12 @@
 # AdsCommand — Implementation log
 
+## 2026-11-30 — After user manual Vibe Host redeploy
+
+- User reported manual redeploy done. Main public host checks: health200/new startedAt; keyword-discovery GET and policy APIs401 without login; MCP401. Confirms health/auth boundaries and compatible new-route presence, not exact deployed commit or authenticated Google success.
+- Vibe management MCP still lists0 projects. ADS connector not exposed as tool to this Claude Code session. No cookie/session extraction or credential overwrite; no repeated Meta pilot. Actual provider diagnosis on Vibe remains to be obtained through authorized connector/admin.
+- Next narrow improvement: fixed structured provider read diagnostics for invalid_client/invalid_grant/permission_denied/unknown, no raw provider/config/request fields, preserve Meta613 timing and no retry. Native Sol ended codex_turn_failed after artifacts; main **42 tests PASS/0 failed** MCP/read/claim/error suites, lint0/GAQL0. Full regression **1015 PASS/0 failed/71 skipped** (1086 cases), TypeScript exit0. Patch source validated, not deployed; no build required to assert live auth cause and no credential values changed.
+
+
 ## 2026-11-28 — R0 static audit only
 
 Authorization: user giao thực thi plan nâng cấp và cài skill/MCP nếu thực sự cần. Main giao worker nhánh này **chỉ R0 audit** trong `/home/coder/workspace/share-projects/ads-manager`, tạo inventory và log; giới hạn worker không thu hẹp ủy quyền triển khai của user cho main. Worker keyword khác sở hữu implementation. Không cài external skills/MCP vì các slice đầu chưa cần.

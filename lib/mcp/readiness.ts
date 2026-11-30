@@ -44,7 +44,31 @@ export function providerReadError(error: unknown): ToolError {
     if (seconds !== null && !Number.isFinite(seconds)) seconds = null
     return new ToolError(JSON.stringify({ code: "rate_limit", providerCode: code === 613 || code === "613" || /#613\b/.test(String(e?.message ?? "")) ? 613 : null, retryAfterSeconds: seconds, message: "Provider rate limit; no write retried. Retry timing is unknown unless supplied by provider." }))
   }
-  return new ToolError("Provider state could not be verified; no credentials or provider payload returned")
+  // Inspect only documented error envelopes, never request/config/query payloads or
+  // free-form descriptions. OAuth codes identify a category, not a faulty secret.
+  const record = (v: unknown): Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {}
+  const root = record(error), response = record(root.response), data = record(response.data)
+  const envelope = record(data.error), directError = record(root.error)
+  const codes = [root.code, root.status, root.error, directError.code, directError.status, response.status, data.error, envelope.code, envelope.status]
+  const errors = [root.errors, data.errors, envelope.errors]
+  for (const list of errors) {
+    if (!Array.isArray(list)) continue
+    for (const item of list.slice(0, 50)) {
+      const entry = record(item), errorCode = record(entry.error_code ?? entry.errorCode)
+      codes.push(entry.reason, entry.code, entry.status, errorCode.authorization_error, errorCode.authorizationError)
+    }
+  }
+  const invalidClient = codes.includes("invalid_client"), invalidGrant = codes.includes("invalid_grant")
+  // Conflicting OAuth categories are deliberately unknown.
+  const diagnosticCode = invalidClient && invalidGrant ? "unknown" : invalidClient ? "invalid_client" : invalidGrant ? "invalid_grant"
+    : codes.some(v => v === 403 || v === "403" || v === 7 || v === "7" || v === "PERMISSION_DENIED" || v === "USER_PERMISSION_DENIED") ? "permission_denied" : "unknown"
+  const actionHints = {
+    invalid_client: "Check server-side OAuth client configuration and authorization setup; this category does not identify an exact credential fault.",
+    invalid_grant: "Review the OAuth grant and reauthorize if needed; this category does not establish why the grant was rejected.",
+    permission_denied: "Review account access, granted scopes and Google Ads authorization; permission denial does not establish a credential fault.",
+    unknown: "Provider state could not be verified; inspect sanitized server-side diagnostics before changing credentials.",
+  }
+  return new ToolError(JSON.stringify({ code: diagnosticCode, actionHint: actionHints[diagnosticCode], retryAfterSeconds: null }))
 }
 
 const idValue = (v: unknown): string | null => typeof v === "string" && /^\d{5,25}$/.test(v) ? v : typeof v === "number" && Number.isSafeInteger(v) ? String(v) : null
