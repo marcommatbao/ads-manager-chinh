@@ -12,6 +12,7 @@
 // ============================================================
 
 import { NextRequest, NextResponse } from "next/server";
+import { sendClaimedTeamsNotification } from "@/lib/teams-notification-claim";
 import { checkCronAuth } from "@/lib/cron-auth";
 import { cancelCardsEnabled } from "@/lib/orders/notify-settings";
 import { startJobRun } from "@/lib/jobs/cron-guard";
@@ -385,6 +386,8 @@ export async function GET(request: NextRequest) {
   if (guard.blocked) return guard.response;
 
   const startMs = Date.now();
+  const sendErrors: string[] = [];
+  let deduplicated = 0;
 
   try {
     const webhookConfigured = !!(
@@ -652,15 +655,16 @@ export async function GET(request: NextRequest) {
       // }
 
       try {
-        await sendDraftCard(order, lead);
+        const outcome = await sendClaimedTeamsNotification("draft", order.id, () => sendDraftCard(order, lead));
         sentDraftIds.push(order.id);
-        draftEvents.push({ pipeline: "draft", action: "sent", orderId: order.id, orderName: order.name, reason: null });
-        draftRunDetail.push(`${order.name}(sent)`);
+        draftEvents.push({ pipeline: "draft", action: outcome === "accepted" ? "sent" : "skipped_dedup", orderId: order.id, orderName: order.name, reason: outcome === "accepted" ? "HTTP accepted; Teams delivery unconfirmed" : "Durable duplicate; no send" });
+        draftRunDetail.push(`${order.name}(${outcome === "accepted" ? "HTTP-accepted-unconfirmed" : "durable-dedup"})`);
         if (phone) markPhoneNotified(phone);
-        sentDraft++;
+        if (outcome === "accepted") sentDraft++; else deduplicated++;
         if (newDraft.length > 1) await new Promise(r => setTimeout(r, 300));
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
+        sendErrors.push(msg);
         console.warn(`[orders-notify] draft ${order.name}: ${msg}`);
         draftEvents.push({ pipeline: "draft", action: "error", orderId: order.id, orderName: order.name, reason: msg });
         draftRunDetail.push(`${order.name}(error)`);
@@ -722,14 +726,15 @@ export async function GET(request: NextRequest) {
         continue;
       }
       try {
-        await sendPaidCard(order);
+        const outcome = await sendClaimedTeamsNotification("paid", order.id, () => sendPaidCard(order));
         sentPaidIds.push(order.id);
-        paidEvents.push({ pipeline: "paid", action: "sent", orderId: order.id, orderName: order.name, reason: null });
-        paidRunDetail.push(`${order.name}(sent)`);
-        sentPaid++;
+        paidEvents.push({ pipeline: "paid", action: outcome === "accepted" ? "sent" : "skipped_dedup", orderId: order.id, orderName: order.name, reason: outcome === "accepted" ? "HTTP accepted; Teams delivery unconfirmed" : "Durable duplicate; no send" });
+        paidRunDetail.push(`${order.name}(${outcome === "accepted" ? "HTTP-accepted-unconfirmed" : "durable-dedup"})`);
+        if (outcome === "accepted") sentPaid++; else deduplicated++;
         if (newPaid.length > 1) await new Promise(r => setTimeout(r, 300));
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
+        sendErrors.push(msg);
         console.warn(`[orders-notify] paid ${order.name}: ${msg}`);
         paidEvents.push({ pipeline: "paid", action: "error", orderId: order.id, orderName: order.name, reason: msg });
         paidRunDetail.push(`${order.name}(error)`);
@@ -791,14 +796,15 @@ export async function GET(request: NextRequest) {
       }
 
       try {
-        await sendCancelledCard(order, lead);
+        const outcome = await sendClaimedTeamsNotification("cancel", order.id, () => sendCancelledCard(order, lead));
         sentCancelIds.push(order.id);
-        cancelEvents.push({ pipeline: "cancel", action: "sent", orderId: order.id, orderName: order.name, reason: null });
-        cancelRunDetail.push(`${order.name}(sent)`);
-        sentCancel++;
+        cancelEvents.push({ pipeline: "cancel", action: outcome === "accepted" ? "sent" : "skipped_dedup", orderId: order.id, orderName: order.name, reason: outcome === "accepted" ? "HTTP accepted; Teams delivery unconfirmed" : "Durable duplicate; no send" });
+        cancelRunDetail.push(`${order.name}(${outcome === "accepted" ? "HTTP-accepted-unconfirmed" : "durable-dedup"})`);
+        if (outcome === "accepted") sentCancel++; else deduplicated++;
         if (newCancel.length > 1) await new Promise(r => setTimeout(r, 300));
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
+        sendErrors.push(msg);
         console.warn(`[orders-notify] cancel ${order.name}: ${msg}`);
         cancelEvents.push({ pipeline: "cancel", action: "error", orderId: order.id, orderName: order.name, reason: msg });
         cancelRunDetail.push(`${order.name}(error)`);
@@ -808,11 +814,12 @@ export async function GET(request: NextRequest) {
     logNotifyEvents(cancelEvents);
 
     // Advance checkpoint regardless of whether anything new was found this run.
+    if (sendErrors.length) throw new Error(`Teams notification errors: ${sendErrors.join("; ")}`);
     touchLastChecked();
 
-    const summary = `draft ${sentDraft}/${newDraft.length} sent [${summarizeNames(draftRunDetail)}]; `
-      + `paid ${sentPaid}/${newPaid.length} sent (already-drafted ${skippedPaidAlreadyDrafted}) [${summarizeNames(paidRunDetail)}]; `
-      + `cancel ${sentCancel}/${newCancel.length} sent [${summarizeNames(cancelRunDetail)}]`;
+    const summary = `draft ${sentDraft}/${newDraft.length} HTTP accepted (delivery unconfirmed) [${summarizeNames(draftRunDetail)}]; `
+      + `paid ${sentPaid}/${newPaid.length} HTTP accepted (delivery unconfirmed) (already-drafted ${skippedPaidAlreadyDrafted}) [${summarizeNames(paidRunDetail)}]; `
+      + `cancel ${sentCancel}/${newCancel.length} HTTP accepted (delivery unconfirmed) [${summarizeNames(cancelRunDetail)}]`;
     await guard.finish("success", summary);
 
     return NextResponse.json({
@@ -821,6 +828,8 @@ export async function GET(request: NextRequest) {
       paid:   { inWindow: paidOrders.length,      new: newPaid.length,    sent: sentPaid,   alreadyDrafted: skippedPaidAlreadyDrafted },
       cancel: { inWindow: cancelledOrders.length, new: newCancel.length,  sent: sentCancel },
       webhookConfigured,
+      deduplicated,
+      acceptanceNote: "HTTP acceptance is not confirmation of Teams delivery",
       duration: Date.now() - startMs,
     });
 

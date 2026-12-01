@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { TeamsClaims } from "@/components/jobs/teams-claims";
 import { CheckpointRecovery } from "@/components/jobs/checkpoint-recovery";
 import { CheckpointVisibility } from "@/components/jobs/checkpoint-visibility";
 import { useState, useEffect, useCallback } from "react";
@@ -599,6 +600,7 @@ export default function JobsPage() {
 
   return (
     <div className="space-y-5 max-w-3xl">
+      <TeamsClaims />
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>

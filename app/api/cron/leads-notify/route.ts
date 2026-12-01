@@ -4,6 +4,7 @@
 // ============================================================
 
 import { NextRequest, NextResponse } from "next/server";
+import { sendClaimedTeamsNotification } from "@/lib/teams-notification-claim";
 import { checkCronAuth } from "@/lib/cron-auth";
 import { startJobRun } from "@/lib/jobs/cron-guard";
 import { searchRead } from "@/lib/odoo-client";
@@ -27,22 +28,14 @@ interface OdooLead {
   team_id: [number, string] | false;
 }
 
-// Odoo can spawn several distinct crm.lead records (real, different IDs) for
-// the same customer within a short span — e.g. a sale touching an existing
-// customer re-creates an opportunity. Identify the underlying customer so
-// repeats can be rate-limited independent of lead.id. Priority: Odoo's own
-// customer code (the "[MB1234567]" prefix already used the same way in
-// orders-notify.ts's extractCustomerName()) > phone > normalized name.
+// Preserve the existing six-hour customer policy; durable event claims add a
+// second protection and do not change which separate opportunities are notified.
 function customerKey(lead: OdooLead): string {
   const mbCode = lead.name.match(/\[MB(\d+)\]/i);
   if (mbCode) return `mb:${mbCode[1]}`;
-
   const digits = (lead.phone || "").replace(/\D/g, "");
   if (digits.length >= 8) return `phone:${digits}`;
-
-  const name = ((lead.partner_name || lead.contact_name || lead.name || "") as string)
-    .trim().toLowerCase();
-  return `name:${name}`;
+  return `name:${((lead.partner_name || lead.contact_name || lead.name || "") as string).trim().toLowerCase()}`;
 }
 
 async function sendTeamsCard(name: string, team: string): Promise<void> {
@@ -159,6 +152,7 @@ export async function GET(request: NextRequest) {
     const newLeads = leads.filter(l => !notifiedIds.has(l.id));
 
     let sent = 0;
+    let deduplicated = 0;
     let skippedDuplicateCustomer = 0;
     const sentIds: number[] = [];
     const errors: string[] = [];
@@ -167,23 +161,16 @@ export async function GET(request: NextRequest) {
       const name = (lead.partner_name || lead.contact_name || lead.name || "Không rõ") as string;
       const team = Array.isArray(lead.team_id) ? lead.team_id[1] : "Chưa phân";
       const custKey = customerKey(lead);
-
-      // Same customer already got a card within the last 6h — a genuinely
-      // new crm.lead.id for a repeat/duplicate opportunity shouldn't spam
-      // Teams again. Still marked as seen (sentIds) so this lead.id itself
-      // is never re-evaluated on a future run.
       if (wasCustomerRecentlyNotified(custKey)) {
-        console.log(`[leads-notify] lead ${lead.id} (${name}) — customer dedup, skipped (key=${custKey})`);
         sentIds.push(lead.id);
         skippedDuplicateCustomer++;
         continue;
       }
-
       try {
-        await sendTeamsCard(name, team);
+        const outcome = await sendClaimedTeamsNotification("lead", lead.id, () => sendTeamsCard(name, team));
         sentIds.push(lead.id);
         markCustomerNotified(custKey);
-        sent++;
+        if (outcome === "accepted") sent++; else deduplicated++;
         if (newLeads.length > 1) await new Promise(r => setTimeout(r, 300));
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
@@ -194,7 +181,8 @@ export async function GET(request: NextRequest) {
 
     if (sentIds.length > 0) markNotified(sentIds);
 
-    const summary = `${sent}/${newLeads.length} new sent; ${skippedDuplicateCustomer} customer-dedup skipped; ${leads.length - newLeads.length} already sent; ${leads.length} matbao.in leads ${LOOKBACK_HOURS}h`;
+    const summary = `${sent}/${newLeads.length} HTTP accepted (delivery unconfirmed); ${deduplicated} durable-dedup skipped; ${leads.length - newLeads.length} already sent; ${leads.length} matbao.in leads ${LOOKBACK_HOURS}h`;
+    if (errors.length) throw new Error(`Teams notification errors: ${errors.join("; ")}`);
     await guard.finish("success", summary);
 
     return NextResponse.json({
@@ -202,7 +190,9 @@ export async function GET(request: NextRequest) {
       matbaoInLeads: leads.length,
       newLeads: newLeads.length,
       sent,
+      deduplicated,
       skippedDuplicateCustomer,
+      acceptanceNote: "HTTP acceptance is not confirmation of Teams delivery",
       skipped: leads.length - newLeads.length,
       webhookConfigured,
       errors: errors.length ? errors : undefined,
