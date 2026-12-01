@@ -73,6 +73,7 @@ export function recordCampaignMutation(params: {
   platform?: "meta" | "google_ads";
   /** Đợt 23 (3c): giá trị trước/sau dạng máy đọc được — có thì trang "Đã làm & kết quả" cho bấm Hoàn tác.
    *  status: chuỗi trạng thái của nền tảng (Meta ACTIVE/PAUSED, Google ENABLED/PAUSED); daily_budget: VND/ngày. */
+  googleBudgetFingerprint?: string;
   change?: { field: "status" | "daily_budget"; before: string | number; after: string | number };
   /** 26d: ghi ở cấp NHÓM quảng cáo — campaignId lúc đó là id nhóm, parentId là chiến dịch chứa nó (để đo lại theo chiến dịch). */
   entityType?: "campaign" | "adset";
@@ -83,7 +84,7 @@ export function recordCampaignMutation(params: {
     source: params.source,
     event: params.event,
     action: params.change
-      ? { notes: params.notes, field: params.change.field, valueBefore: params.change.before, valueAfter: params.change.after, unit: params.change.field === "daily_budget" ? "VND" : undefined }
+      ? { googleBudgetFingerprint: params.googleBudgetFingerprint, notes: params.notes, field: params.change.field, valueBefore: params.change.before, valueAfter: params.change.after, unit: params.change.field === "daily_budget" ? "VND" : undefined }
       : { notes: params.notes },
     target: {
       company: params.company,

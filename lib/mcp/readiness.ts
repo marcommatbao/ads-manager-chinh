@@ -4,7 +4,7 @@ import { classifyMetaAuthError } from "@/lib/meta/auth-error"
 import type { McpContext } from "./auth"
 import { readSettings, writesToday } from "./store"
 import { hasPermission } from "@/lib/permissions"
-import { readMetaNodeState } from "@/lib/campaigns/mutations"
+import { readGoogleCampaignState, readMetaNodeState } from "@/lib/campaigns/mutations"
 import { getGoogleAdsCustomer, GOOGLE_CUSTOMER_IDS } from "@/lib/google-ads-client"
 import { META_GRAPH_BASE } from "@/lib/meta/graph-version"
 import { allowedCompanies, requireCo, ToolError } from "./tools/kit"
@@ -83,6 +83,14 @@ export async function entityState(ctx: McpContext, args: EntityStateArgs) {
   const company = requireCo(ctx, a.company) // Before any resolver/provider call.
   if (a.platform === "google") {
     if (a.entity !== "campaign" && a.entity !== "adgroup") throw new ToolError("Unsupported Google entity")
+    if (a.entity === "campaign") {
+      const st = await readGoogleCampaignState(company, a.id).catch(e => { throw providerReadError(e) })
+      if (!st.accountId || st.accountId !== GOOGLE_CUSTOMER_IDS[company]?.replace(/-/g, "") || st.resourceName !== `customers/${st.accountId}/campaigns/${a.id}` || a.parent_id) throw new ToolError("Entity account binding could not be verified")
+      return { platform: a.platform, entity: a.entity, id: a.id, company, campaign_id: a.id, parent_id: null, account_id: st.accountId, currency: st.currency,
+        status: st.status, dailyBudget: st.dailyBudget, budgetResourceName: st.budgetResourceName, budgetOwnership: st.budgetOwnership,
+        budgetReady: st.budgetOwnership?.safe === true, checkedAt: new Date().toISOString(), source: "google_ads_exact_query",
+        bindingLimitation: "Read-time observation only; ownership is rechecked before budget mutation." }
+    }
     const group = a.entity === "adgroup"
     const fields = group ? "ad_group.id, ad_group.status, campaign.id" : "campaign.id, campaign.status"
     let rows

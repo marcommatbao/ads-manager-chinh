@@ -6,7 +6,7 @@
 //   - actor: nhãn nguồn ghi vào kho quyết định → "Đã làm & kết quả" (vd "a@x.com qua Claude (MCP)").
 // ============================================================
 import type { SessionUser } from "@/lib/auth"
-import { getGoogleAdsCustomer } from "@/lib/google-ads-client"
+import { GOOGLE_CUSTOMER_IDS, getGoogleAdsCustomer } from "@/lib/google-ads-client"
 import { canAccessCompany, hasPermission } from "@/lib/permissions"
 import { checkRecentCampaignMutation, recordCampaignMutation } from "@/lib/mutation-guard"
 import { googleStatusName } from "@/lib/writes/undo"
@@ -27,11 +27,26 @@ function checkBudgetBounds(dailyBudget: number) {
 }
 
 // ── Google ──────────────────────────────────────────────────────────────
-export interface GoogleCampaignState { campaignId: number; name: string; status: string; resourceName: string; budgetResourceName?: string; dailyBudget: number }
+export interface GoogleCampaignState {
+  campaignId: number
+  name: string
+  status: string
+  resourceName: string
+  budgetResourceName?: string
+  dailyBudget: number
+  accountId?: string
+  currency?: string
+  budgetOwnership?: {
+    explicitlyShared: boolean | null
+    referenceCount: number | null
+    linkedCampaigns: string[]
+    safe: boolean
+  }
+}
 
 function googleCampaignId(id: string | number): number {
-  const n = parseInt(String(id), 10)
-  if (!n || isNaN(n)) throw new MutationError(400, "campaignId không hợp lệ")
+  const n = /^\d+$/.test(String(id)) ? Number(id) : NaN
+  if (!n || !Number.isSafeInteger(n)) throw new MutationError(400, "campaignId không hợp lệ")
   return n
 }
 
@@ -44,17 +59,47 @@ function requireGoogle(user: SessionUser, company: string | undefined, perm: "ca
 
 export async function readGoogleCampaignState(company: string, id: string | number): Promise<GoogleCampaignState> {
   const campaignId = googleCampaignId(id)
-  const rows = await getGoogleAdsCustomer(company).query(`
-    SELECT campaign.resource_name, campaign.name, campaign.status, campaign_budget.resource_name, campaign_budget.amount_micros
-    FROM campaign WHERE campaign.id = ${campaignId}
+  const accountId = GOOGLE_CUSTOMER_IDS[company]?.replace(/-/g, "")
+  const customer = getGoogleAdsCustomer(company)
+  const rows = await customer.query(`
+    SELECT customer.id, customer.currency_code, campaign.resource_name, campaign.name, campaign.status, campaign_budget.resource_name, campaign_budget.amount_micros, campaign_budget.explicitly_shared, campaign_budget.reference_count
+    FROM campaign WHERE campaign.id = ${campaignId} LIMIT 1
   `)
   const r = rows[0]
   if (!r?.campaign?.resource_name) throw new MutationError(404, "Không tìm thấy campaign trên Google Ads")
+  const budgetResourceName = r.campaign_budget?.resource_name ? String(r.campaign_budget.resource_name) : undefined
+  const scopeValid = !!accountId && /^\d+$/.test(accountId) && String(r.customer?.id) === accountId &&
+    r.campaign.resource_name === `customers/${accountId}/campaigns/${campaignId}` &&
+    !!budgetResourceName && new RegExp(`^customers/${accountId}/campaignBudgets/\\d+$`).test(budgetResourceName)
+  const explicitlyShared = typeof r.campaign_budget?.explicitly_shared === "boolean" ? r.campaign_budget.explicitly_shared : null
+  const rawCount = r.campaign_budget?.reference_count
+  const referenceCount = typeof rawCount === "number" && Number.isSafeInteger(rawCount) && rawCount >= 0 ? rawCount : null
+  let linkedCampaigns: string[] = []
+  // Two rows suffice to reject multiple owners. Never interpolate an unverified resource.
+  if (scopeValid) {
+    try {
+      const linked = await customer.query(`SELECT campaign.resource_name FROM campaign WHERE campaign.campaign_budget = '${budgetResourceName}' LIMIT 2`)
+      linkedCampaigns = linked.map(row => String(row.campaign?.resource_name ?? ""))
+    } catch { /* Ownership remains unknown; status operations are unaffected. */ }
+  }
+  const currency = typeof r.customer?.currency_code === "string" ? r.customer.currency_code : undefined
+  const micros = r.campaign_budget?.amount_micros
+  const dailyBudget = micros == null ? NaN : Number(micros) / 1_000_000
+  const budgetOwnership = { explicitlyShared, referenceCount, linkedCampaigns,
+    safe: scopeValid && explicitlyShared === false && referenceCount === 1 && linkedCampaigns.length === 1 &&
+      linkedCampaigns[0] === r.campaign.resource_name && !!currency && Number.isFinite(dailyBudget) && dailyBudget > 0 }
   return {
+    accountId: String(r.customer?.id ?? ""), currency, budgetOwnership,
     campaignId, name: String(r.campaign.name ?? campaignId), status: googleStatusName(r.campaign.status) ?? String(r.campaign.status),
     resourceName: String(r.campaign.resource_name), budgetResourceName: r.campaign_budget?.resource_name ? String(r.campaign_budget.resource_name) : undefined,
-    dailyBudget: Math.round(Number(r.campaign_budget?.amount_micros ?? 0) / 1_000_000),
+    dailyBudget,
   }
+}
+
+/** Explicitly shared means shareable even with one current reference. Unknown is never false. */
+export function googleBudgetFingerprint(st: GoogleCampaignState): string {
+  if (!st.budgetOwnership?.safe) throw new MutationError(409, "Google budget ownership unknown or shared")
+  return JSON.stringify([st.accountId, st.currency, st.resourceName, st.budgetResourceName, st.dailyBudget, st.budgetOwnership])
 }
 
 export async function setGoogleCampaignStatus(
@@ -78,15 +123,19 @@ export async function setGoogleCampaignStatus(
 
 export async function setGoogleCampaignBudget(
   user: SessionUser,
-  p: { company?: string; campaignId: string | number; dailyBudget: number; validateOnly?: boolean; actor?: string; rationale?: string },
+  p: { company?: string; campaignId: string | number; dailyBudget: number; validateOnly?: boolean; actor?: string; rationale?: string; expectedFingerprint?: string },
 ): Promise<{ newBudget: number; previousBudget: number; conflictWarning: string | null; previous: GoogleCampaignState; validated?: true }> {
   const company = requireGoogle(user, p.company, "can_manage_budget")
   checkBudgetBounds(p.dailyBudget)
   const st = await readGoogleCampaignState(company, p.campaignId)
-  if (!st.budgetResourceName) throw new MutationError(404, "Không tìm thấy ngân sách của campaign này")
+  // Read/check/write is not a provider-side compare-and-swap. External writers
+  // must be coordinated; a stale readback is not permission to retry.
+  const fingerprint = googleBudgetFingerprint(st)
+  if (p.expectedFingerprint && p.expectedFingerprint !== fingerprint) throw new MutationError(409, "Google budget binding or value changed")
   // Hệ thống tự động khác vừa đổi ngân sách campaign này chưa? Đường có người quyết → chỉ CẢNH BÁO, không chặn.
   const recent = checkRecentCampaignMutation(String(st.campaignId), company, "human_manual")
   const customer = getGoogleAdsCustomer(company)
+  if (GOOGLE_CUSTOMER_IDS[company]?.replace(/-/g, "") !== st.accountId) throw new MutationError(409, "Google account mapping changed")
   const amount_micros = Math.round(p.dailyBudget) * 1_000_000
   if (p.validateOnly) {
     await customer.mutateResources([{ entity: "campaign_budget", operation: "update", resource: { resource_name: st.budgetResourceName, amount_micros } }] as never, { validate_only: true } as never)
@@ -101,6 +150,7 @@ export async function setGoogleCampaignBudget(
     rationale: p.rationale ?? `Đổi ngân sách thủ công bởi ${actor}`,
     notes: `₫${st.dailyBudget.toLocaleString("vi-VN")}/ngày → ₫${Math.round(p.dailyBudget).toLocaleString("vi-VN")}/ngày`,
     platform: "google_ads",
+    googleBudgetFingerprint: googleBudgetFingerprint({ ...st, dailyBudget: Math.round(p.dailyBudget) }),
     change: st.dailyBudget > 0 ? { field: "daily_budget", before: st.dailyBudget, after: Math.round(p.dailyBudget) } : undefined,
   })
   return { newBudget: p.dailyBudget, previousBudget: st.dailyBudget, conflictWarning: recent.hasConflict ? recent.note : null, previous: st }

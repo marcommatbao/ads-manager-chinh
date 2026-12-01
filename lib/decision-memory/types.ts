@@ -61,6 +61,7 @@ export type DecisionEvent =
 // ── Action payload ────────────────────────────────────────
 
 export interface ActionPayload {
+  googleBudgetFingerprint?: string;
   field?:        string;
   valueBefore?:  unknown;
   valueAfter?:   unknown;

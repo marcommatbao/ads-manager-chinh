@@ -1,5 +1,11 @@
 # AdsCommand — Implementation log
 
+## 2026-11-30 — Google budget pilot ownership safeguards
+
+- Authorized pilot target supersedes earlier test campaign: MBC/customer2190685994/campaign23952748028, keep ENABLED and all other settings unchanged;300000→285000→undo300000 VND only after fresh private-budget checks. No actual provider action performed here; ADS authenticated connector unavailable in this workspace.
+- Google state now exposes exact amount/currency/account/budget resource and ownership evidence. Budget writes/validation require explicitly_shared=false, reference_count=1 and bounded linked-campaign query matching exactly the target; unknown/shared/scoped mismatch fails closed. Proposal/apply/undo fingerprints bind ownership/resource/value; history carries new binding. Existing status mutation behavior retained. Legacy Google budget history without binding cannot use MCP undo; operator review required rather than guessing.
+- Main independently verified **51 PASS/0 failed/0 skipped**, focused ESLint0 after fixing5 test-only explicit-any errors, TypeScript0/diff-check clean. Tests cover immediate undo despite regular24h proposal cooldown, reassignment/unknown/shared rejection, fresh readback and no status-enable calls. No production build/full regression/live GAQL acceptance. Provider-side atomic lock is not supplied; coordinate external writers. Undo response remains submitted/needs reconciliation: live pilot must independently read back300000 before completion.
+
 ## 2026-11-30 — Discovery Planner context and seed diagnostics
 
 - User supplied successful live Claude discovery create/readback, with Planner blocked and ambiguous requested18 for2 user seeds. Added distinct targeting reasons for missing/excess included locations, missing/multiple languages, exclusions and unknown network, preserving aggregate reasons and all existing Planner guards. No language splitting, exclusion dropping or provider calls introduced.

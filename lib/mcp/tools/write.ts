@@ -16,7 +16,7 @@ import { executeCase, undoExecution } from "@/lib/case/service"
 import { getById, updateEntry } from "@/lib/decision-memory/store"
 import { planUndo, undoableReason } from "@/lib/writes/undo"
 import {
-  readGoogleCampaignState, readMetaNodeState, setGoogleCampaignBudget, setGoogleCampaignStatus, setMetaBudget, setMetaStatus,
+  googleBudgetFingerprint, readGoogleCampaignState, readMetaNodeState, setGoogleCampaignBudget, setGoogleCampaignStatus, setMetaBudget, setMetaStatus,
 } from "@/lib/campaigns/mutations"
 import { readSettings, writesToday } from "../store"
 import { budgetRuleViolation, CONFIRM_TEXT, getProposalForApply, listProposals, markUsed, ProposalError, saveProposal, type Proposal } from "../proposals"
@@ -56,7 +56,7 @@ async function fingerprintNow(ctx: McpContext, p: Proposal): Promise<string> {
   const a = p.payload as Record<string, string | number>
   if (p.kind === "status" || p.kind === "budget") {
     const st = a.platform === "google" ? await readGoogleCampaignState(String(a.company), String(a.id)) : await readMetaNodeState(ctx.user, String(a.id))
-    return p.kind === "status" ? String(st.status) : String(st.dailyBudget)
+    return p.kind === "status" ? String(st.status) : a.platform === "google" ? googleBudgetFingerprint(st as Awaited<ReturnType<typeof readGoogleCampaignState>>) : String(st.dailyBudget)
   }
   if (p.kind === "case") return String(readCase(String(a.caseId))?.updatedAt ?? "missing")
   // Hoàn tác: tính lại ĐÚNG như lúc đề xuất (giá trị hiện tại / trạng thái tạm dừng) — trước đây trả "-" nên mọi hoàn tác
@@ -122,15 +122,17 @@ export function registerWriteTools(server: McpServer, ctx: McpContext): void {
     const why = budgetRuleViolation(st.dailyBudget, next, target)
     if (why) throw new ToolError(why)
     const r = a.platform === "google"
-      ? await setGoogleCampaignBudget(ctx.user, { company: a.company, campaignId: a.id, dailyBudget: next, validateOnly: true }).catch(err)
+      ? await setGoogleCampaignBudget(ctx.user, { company: a.company, campaignId: a.id, dailyBudget: next, validateOnly: true, expectedFingerprint: googleBudgetFingerprint(st as Awaited<ReturnType<typeof readGoogleCampaignState>>) }).catch(err)
       : await setMetaBudget(ctx.user, { id: a.id, dailyBudget: next, validateOnly: true }).catch(err)
     const company = a.platform === "google" ? a.company! : (st as { company: string }).company
     return propose(ctx, {
       kind: "budget", company, target,
       payload: { platform: a.platform, company, id: a.id, dailyBudget: next, reason: a.reason ?? "" },
-      fingerprint: String(st.dailyBudget),
+      fingerprint: a.platform === "google" ? googleBudgetFingerprint(r.previous as Awaited<ReturnType<typeof readGoogleCampaignState>>) : String(st.dailyBudget),
       summary: {
         change: `Daily budget of "${st.name}"`, platform: a.platform, company,
+        ...(a.platform === "google" ? { account_id: (r.previous as Awaited<ReturnType<typeof readGoogleCampaignState>>).accountId, currency: (r.previous as Awaited<ReturnType<typeof readGoogleCampaignState>>).currency,
+          ownershipBefore: r.previous, ownershipAfter: { ...r.previous, dailyBudget: next } } : {}),
         before: st.dailyBudget, after: next, changePct: Math.round(((next - st.dailyBudget) / st.dailyBudget) * 1000) / 10,
         spendImpact: `${next > st.dailyBudget ? "+" : ""}${next - st.dailyBudget} per day (~${(next - st.dailyBudget) * 30} per 30 days)`,
         warning: r.conflictWarning, dryRun: "passed", undo: "propose_undo restores the previous budget",
@@ -227,7 +229,8 @@ export function registerWriteTools(server: McpServer, ctx: McpContext): void {
         const observed = p.kind === "status" ? state.status : state.dailyBudget
         verified = p.kind === "status"
           ? String(observed === "ENABLED" ? "ACTIVE" : observed) === expected
-          : typeof observed === "number" && observed === expected
+          : typeof observed === "number" && observed === expected && (payload.platform !== "google" ||
+            googleBudgetFingerprint({ ...(state as Awaited<ReturnType<typeof readGoogleCampaignState>>), dailyBudget: Number(p.summary.before) }) === p.fingerprint)
       }
       await markUsed(p.id, result)
       claims.settle(receipt, verified ? "verified" : "unknown")
@@ -257,11 +260,11 @@ async function applyProposal(ctx: McpContext, p: Proposal): Promise<unknown> {
       if (a.platform === "google") return setGoogleCampaignStatus(ctx.user, { company: String(a.company), campaignId: String(a.id), action: a.action === "pause" ? "PAUSE" : "ACTIVE", actor, rationale: "Claude (MCP) — đã được người dùng duyệt" })
       return setMetaStatus(ctx.user, { id: String(a.id), action: a.action === "pause" ? "PAUSE" : "ACTIVATE", level: a.level === "adset" ? "adset" : undefined, actor, rationale: "Claude (MCP) — đã được người dùng duyệt" })
     case "budget": {
-      const why = budgetRuleViolation(Number(p.fingerprint), Number(a.dailyBudget), p.target)
+      const why = budgetRuleViolation(a.platform === "google" ? Number(p.summary.before) : Number(p.fingerprint), Number(a.dailyBudget), p.target)
       if (why) throw new ToolError(why)
       const rationale = `Claude (MCP) — đã được người dùng duyệt${a.reason ? `: ${String(a.reason)}` : ""}`
       return a.platform === "google"
-        ? setGoogleCampaignBudget(ctx.user, { company: String(a.company), campaignId: String(a.id), dailyBudget: Number(a.dailyBudget), actor, rationale })
+        ? setGoogleCampaignBudget(ctx.user, { company: String(a.company), campaignId: String(a.id), dailyBudget: Number(a.dailyBudget), actor, rationale, expectedFingerprint: p.fingerprint })
         : setMetaBudget(ctx.user, { id: String(a.id), dailyBudget: Number(a.dailyBudget), actor, rationale })
     }
     case "negatives": {
@@ -289,6 +292,7 @@ async function applyProposal(ctx: McpContext, p: Proposal): Promise<unknown> {
 // ── Hoàn tác theo mã thay đổi trong "Đã làm & kết quả" ──────────────────
 async function currentOf(ctx: McpContext, platform: string, field: string, id: string, company: string): Promise<string | number | null> {
   const st = platform === "meta" ? await readMetaNodeState(ctx.user, id) : await readGoogleCampaignState(company, id)
+  if (platform !== "meta" && field === "daily_budget") googleBudgetFingerprint(st as Awaited<ReturnType<typeof readGoogleCampaignState>>)
   return field === "status" ? st.status ?? null : st.dailyBudget
 }
 
@@ -299,11 +303,17 @@ async function planUndoChange(ctx: McpContext, changeId: string): Promise<{ comp
     if (!e || !canAccessCompany(ctx.user, e.target.company)) throw new ToolError("Change not found")
     const why = undoableReason(e)
     if (why) throw new ToolError(why)
+    const budgetState = e.target.platform === "google_ads" && e.action.field === "daily_budget"
+      ? await readGoogleCampaignState(e.target.company, e.target.entityId) : undefined
+    const binding = budgetState ? googleBudgetFingerprint(budgetState) : undefined
+    if (binding && binding !== e.action.googleBudgetFingerprint) throw new ToolError("Google budget binding or value changed since original change")
     const cur = await currentOf(ctx, e.target.platform, String(e.action.field), e.target.entityId, e.target.company).catch(err)
     const plan = planUndo(e, cur)
     if (!plan.ok) throw new ToolError(plan.reason)
     if (plan.field === "daily_budget" && !hasPermission(ctx.user.role, "can_manage_budget")) throw new ToolError('Your AdsCommand role lacks permission "can_manage_budget"')
-    return { company: plan.company, fingerprint: String(plan.current), summary: { company: plan.company, entityId: plan.entityId, field: plan.field, current: plan.current, restore: plan.restore }, dry: "value verified unchanged since the change" }
+    return { company: plan.company, fingerprint: binding ?? String(plan.current), summary: { company: plan.company, entityId: plan.entityId, field: plan.field, current: plan.current, restore: plan.restore,
+      ...(budgetState ? { account_id: budgetState.accountId, currency: budgetState.currency,
+        ownershipBefore: budgetState, ownershipAfter: { ...budgetState, dailyBudget: plan.restore } } : {}) }, dry: "value verified unchanged since the change" }
   }
   if (src === "guard") {
     const w = listWrites().find((x) => x.id === rest.join(":"))
@@ -328,6 +338,9 @@ async function applyUndo(ctx: McpContext, changeId: string): Promise<unknown> {
   const actor = actorOf(ctx)
   if (src === "dm") {
     const e = getById(rest.join(":"))!
+    const binding = e.target.platform === "google_ads" && e.action.field === "daily_budget"
+      ? googleBudgetFingerprint(await readGoogleCampaignState(e.target.company, e.target.entityId)) : undefined
+    if (binding && binding !== e.action.googleBudgetFingerprint) throw new ToolError("Google budget binding or value changed since original change")
     const plan = planUndo(e, await currentOf(ctx, e.target.platform, String(e.action.field), e.target.entityId, e.target.company))
     if (!plan.ok) throw new ToolError(plan.reason)
     const rationale = `Claude (MCP) hoàn tác ${changeId}`
@@ -336,7 +349,7 @@ async function applyUndo(ctx: McpContext, changeId: string): Promise<unknown> {
       if (plan.platform === "meta") await setMetaStatus(ctx.user, { id: plan.entityId, action: pause ? "PAUSE" : "ACTIVATE", level: e.target.entityType === "adset" ? "adset" : undefined, actor, rationale })
       else await setGoogleCampaignStatus(ctx.user, { company: plan.company, campaignId: plan.entityId, action: pause ? "PAUSE" : "ACTIVE", actor, rationale })
     } else if (plan.platform === "meta") await setMetaBudget(ctx.user, { id: plan.entityId, dailyBudget: plan.restore, actor, rationale })
-    else await setGoogleCampaignBudget(ctx.user, { company: plan.company, campaignId: plan.entityId, dailyBudget: plan.restore, actor, rationale })
+    else await setGoogleCampaignBudget(ctx.user, { company: plan.company, campaignId: plan.entityId, dailyBudget: plan.restore, actor, rationale, expectedFingerprint: binding })
     await updateEntry(e.id, { undoneAt: new Date().toISOString(), undoneBy: actor })
     return { restored: plan.restore }
   }
