@@ -2,13 +2,13 @@ import { beforeEach, afterEach, it, expect, vi } from "vitest"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-const m = vi.hoisted(() => ({ query: vi.fn(), update: vi.fn(), status: vi.fn(), validate: vi.fn(), record: vi.fn(), entry: vi.fn(), mapping: { MBC: "2190685994" } }))
+const m = vi.hoisted(() => ({ query: vi.fn(), update: vi.fn(), status: vi.fn(), validate: vi.fn(), record: vi.fn(), entry: vi.fn(), markUndone: vi.fn(), mapping: { MBC: "2190685994" } }))
 vi.mock("@/lib/google-ads-client", () => ({ GOOGLE_CUSTOMER_IDS: m.mapping, getGoogleAdsCustomer: () => ({ query: m.query, campaignBudgets: { update: m.update }, campaigns: { update: m.status }, mutateResources: m.validate }) }))
 vi.mock("@/lib/permissions", () => ({ hasPermission: () => true, canAccessCompany: () => true, getCompaniesForRole: () => ["MBC"] }))
 vi.mock("@/lib/companies", () => ({ isCompany: (c: string) => c === "MBC", companyIds: () => ["MBC"] }))
 vi.mock("@/lib/mutation-guard", () => ({ checkRecentCampaignMutation: () => ({ hasConflict: false }), recordCampaignMutation: m.record }))
 vi.mock("@/lib/mcp/store", () => ({ readSettings: () => ({ writesEnabled: true, maxWritesPerDay: 20 }), writesToday: () => 0, appendAudit: vi.fn() }))
-vi.mock("@/lib/decision-memory/store", () => ({ getById: m.entry, updateEntry: vi.fn() }))
+vi.mock("@/lib/decision-memory/store", () => ({ getById: m.entry, updateEntry: m.markUndone }))
 vi.mock("@/lib/write-guard", () => ({}))
 vi.mock("@/lib/case/store", () => ({}))
 vi.mock("@/lib/case/service", () => ({}))
@@ -17,6 +17,7 @@ vi.mock("@/lib/meta-campaign-company", () => ({}))
 import { registerWriteTools } from "@/lib/mcp/tools/write"
 import { readGoogleCampaignState, setGoogleCampaignBudget, setGoogleCampaignStatus } from "@/lib/campaigns/mutations"
 import { entityState } from "@/lib/mcp/readiness"
+import { ProposalClaims } from "@/lib/mcp/proposal-claims"
 import { listProposals } from "@/lib/mcp/proposals"
 import type { McpContext } from "@/lib/mcp/auth"
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
@@ -59,7 +60,8 @@ it("real apply path verifies readback; immediate dm undo bypasses only budget co
   expect(undo.error).toBeUndefined()
   expect(undo.ownershipBefore).toMatchObject({ accountId: "2190685994", dailyBudget: 210000, budgetResourceName: budget })
   expect(undo.ownershipAfter.dailyBudget).toBe(200000)
-  expect(await apply(undo.proposal_id)).toMatchObject({ submitted: true })
+  expect(await apply(undo.proposal_id)).toMatchObject({ applied: true, submitted: true, verification: "readback_verified" })
+  expect(m.markUndone).toHaveBeenCalledWith("dm-test", expect.objectContaining({ undoneAt: expect.any(String) }))
   expect(amount).toBe(200000); expect(m.update).toHaveBeenCalledTimes(2)
   expect(listProposals().filter(p => p.usedAt)).toHaveLength(2)
 })
@@ -132,4 +134,108 @@ it.each(["missing", "shared", "multiple"])("undo denies %s ownership before muta
   if (mode === "multiple") links.push("customers/2190685994/campaigns/456")
   expect((await call("propose_undo", { changeId: "dm:dm-test" })).error).toMatch(/ownership/)
   expect(m.update).toHaveBeenCalledTimes(1)
+})
+
+function claimStatus(proposalId: string) {
+  const store = new ProposalClaims()
+  try { return store.observe(proposalId, ctx.key.id)?.status } finally { store.close() }
+}
+it.each(["delayed", "amount", "resource", "campaign", "account", "currency", "ownership", "references", "linkedCampaign", "status", "network", "timeout", "history"])("undo %s readback stays uncertain, retains linkage and never replays", async mode => {
+  await apply((await propose()).proposal_id)
+  const undo = await call("propose_undo", { changeId: "dm:dm-test" })
+  const originalQuery = m.query.getMockImplementation()!
+  let afterUndo = false, readbacks = 0
+  m.update.mockImplementation(async (ops: { amount_micros: number }[]) => {
+    afterUndo = true
+    if (mode !== "delayed") amount = ops[0].amount_micros / 1000000
+    if (mode === "amount") amount = 199999
+    if (mode === "resource") budget = "customers/2190685994/campaignBudgets/999"
+    if (mode === "ownership") shared = true
+    if (mode === "references") refs = 2
+    if (mode === "linkedCampaign") links = ["customers/2190685994/campaigns/456"]
+  })
+  m.query.mockImplementation(async (q: string) => {
+    if (afterUndo && !q.includes("LIMIT 2")) {
+      readbacks++
+      if (mode === "network" || mode === "timeout") throw new Error(mode)
+    }
+    const rows = await originalQuery(q)
+    if (afterUndo && !q.includes("LIMIT 2")) {
+      if (mode === "account") rows[0].customer.id = "9999999999"
+      if (mode === "currency") rows[0].customer.currency_code = "USD"
+      if (mode === "campaign") rows[0].campaign.resource_name = "customers/2190685994/campaigns/456"
+      if (mode === "status") rows[0].campaign.status = "ENABLED"
+    }
+    return rows
+  })
+  if (mode === "history") m.markUndone.mockRejectedValueOnce(new Error("history unavailable"))
+  expect(await apply(undo.proposal_id)).toMatchObject({ applied: null, verification: "needs_reconciliation" })
+  expect(readbacks).toBe(1)
+  if (mode !== "history") expect(m.markUndone).not.toHaveBeenCalled()
+  expect(claimStatus(undo.proposal_id)).toBe("unknown")
+  const saved = listProposals().find(p => p.id === undo.proposal_id)!
+  expect(saved.payload.changeId).toBe("dm:dm-test")
+  expect(saved.result).toMatchObject({ originalChangeId: "dm:dm-test", expected: { dailyBudget: 200000, accountId: "2190685994", currency: "VND" }, verification: "needs_reconciliation" })
+  expect((await apply(undo.proposal_id)).error).toBeTruthy()
+  expect(m.update).toHaveBeenCalledTimes(2) // forward once, inverse once; no undo-of-undo
+})
+it("verified undo settles its claim only after one independent readback", async () => {
+  await apply((await propose()).proposal_id)
+  const undo = await call("propose_undo", { changeId: "dm:dm-test" })
+  const query = m.query.getMockImplementation()!
+  let sent = false, readbacks = 0
+  m.update.mockImplementation(async (ops: { amount_micros: number }[]) => { sent = true; amount = ops[0].amount_micros / 1000000 })
+  m.query.mockImplementation(async (q: string) => { if (sent && !q.includes("LIMIT 2")) readbacks++; return query(q) })
+  expect(await apply(undo.proposal_id)).toMatchObject({ applied: true, verification: "readback_verified" })
+  expect(readbacks).toBe(1)
+  expect(claimStatus(undo.proposal_id)).toBe("verified")
+  expect(m.markUndone).toHaveBeenCalledTimes(1)
+  expect(m.update).toHaveBeenCalledTimes(2)
+  expect((await apply(undo.proposal_id)).error).toBeTruthy()
+  expect(m.update).toHaveBeenCalledTimes(2)
+})
+
+it("stalled undo readback times out; a late response cannot mark undone", async () => {
+  await apply((await propose()).proposal_id)
+  const undo = await call("propose_undo", { changeId: "dm:dm-test" })
+  const query = m.query.getMockImplementation()!
+  let sent = false
+  let release!: (rows: Awaited<ReturnType<typeof query>>) => void
+  let entered!: () => void
+  const started = new Promise<void>(resolve => { entered = resolve })
+  m.update.mockImplementation(async (ops: { amount_micros: number }[]) => { sent = true; amount = ops[0].amount_micros / 1000000 })
+  m.query.mockImplementation(async (q: string) => {
+    if (sent && !q.includes("LIMIT 2")) {
+      entered()
+      return new Promise(resolve => { release = resolve })
+    }
+    return query(q)
+  })
+  // Fake only the deadline, leaving filesystem lock scheduling on real timers.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  try {
+    const pending = apply(undo.proposal_id)
+    await started
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(await pending).toMatchObject({ applied: null, verification: "needs_reconciliation" })
+    release(await query("read campaign"))
+    await Promise.resolve()
+    expect(m.markUndone).not.toHaveBeenCalled()
+    expect(claimStatus(undo.proposal_id)).toBe("unknown")
+    expect(m.update).toHaveBeenCalledTimes(2)
+  } finally { vi.useRealTimers() }
+})
+it("history failure after provider submission retains original/restore proposal and non-replayable claim", async () => {
+  await apply((await propose()).proposal_id)
+  const undo = await call("propose_undo", { changeId: "dm:dm-test" })
+  m.record.mockImplementationOnce(() => { throw new Error("history unavailable after write") })
+  expect((await apply(undo.proposal_id)).error).toContain("reconciliation")
+  expect(amount).toBe(200000)
+  expect(m.markUndone).not.toHaveBeenCalled()
+  expect(claimStatus(undo.proposal_id)).toBe("unknown")
+  expect(listProposals().find(p => p.id === undo.proposal_id)).toMatchObject({
+    payload: { changeId: "dm:dm-test" }, summary: { restore: 200000, ownershipAfter: { dailyBudget: 200000, budgetResourceName: budget } },
+  })
+  expect((await apply(undo.proposal_id)).error).toBeTruthy()
+  expect(m.update).toHaveBeenCalledTimes(2)
 })

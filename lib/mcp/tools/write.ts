@@ -218,7 +218,7 @@ export function registerWriteTools(server: McpServer, ctx: McpContext): void {
       })
       const result = await applyProposal(ctx, p)
       // Provider acceptance alone is not readback. Only supported status/budget
-      // actions can currently establish a verified result at this boundary.
+      // actions and the typed Google daily-budget undo can establish verification.
       let verified = false
       if (p.kind === "status" || p.kind === "budget") {
         const payload = p.payload as Record<string, unknown>
@@ -232,6 +232,7 @@ export function registerWriteTools(server: McpServer, ctx: McpContext): void {
           : typeof observed === "number" && observed === expected && (payload.platform !== "google" ||
             googleBudgetFingerprint({ ...(state as Awaited<ReturnType<typeof readGoogleCampaignState>>), dailyBudget: Number(p.summary.before) }) === p.fingerprint)
       }
+      if (p.kind === "undo" && isGoogleBudgetUndoResult(result)) verified = result.verification === "readback_verified"
       await markUsed(p.id, result)
       claims.settle(receipt, verified ? "verified" : "unknown")
       return { applied: verified ? true : null, submitted: true, verification: verified ? "readback_verified" : "needs_reconciliation", proposal_id: p.id, ...p.summary, result }
@@ -282,7 +283,7 @@ async function applyProposal(ctx: McpContext, p: Proposal): Promise<unknown> {
       return { executionId: r.execution.id, changeId: `case:${a.caseId}:${r.execution.id}`, execution: r.execution }
     }
     case "undo":
-      return applyUndo(ctx, String(a.changeId))
+      return applyUndo(ctx, String(a.changeId), p)
     case "launch":
       return applyLaunch(ctx, p, actor)
   }
@@ -333,7 +334,29 @@ async function planUndoChange(ctx: McpContext, changeId: string): Promise<{ comp
   throw new ToolError("This change type can't be undone via Claude — use AdsCommand → Actions & results")
 }
 
-async function applyUndo(ctx: McpContext, changeId: string): Promise<unknown> {
+type GoogleBudgetUndoResult = {
+  kind: "google_daily_budget_undo"
+  originalChangeId: string
+  restored: number
+  expected: Awaited<ReturnType<typeof readGoogleCampaignState>>
+  verification: "readback_verified" | "needs_reconciliation"
+}
+function isGoogleBudgetUndoResult(result: unknown): result is GoogleBudgetUndoResult {
+  return !!result && typeof result === "object" && "kind" in result && result.kind === "google_daily_budget_undo"
+}
+
+/** One observation with a deadline. A late response cannot update history or retry writes. */
+async function readGoogleUndoState(company: string, entityId: string) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      readGoogleCampaignState(company, entityId),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("Undo readback timeout")), 5_000) }),
+    ])
+  } finally { if (timer) clearTimeout(timer) }
+}
+
+async function applyUndo(ctx: McpContext, changeId: string, proposal: Proposal): Promise<unknown> {
   const [src, ...rest] = changeId.split(":")
   const actor = actorOf(ctx)
   if (src === "dm") {
@@ -349,7 +372,29 @@ async function applyUndo(ctx: McpContext, changeId: string): Promise<unknown> {
       if (plan.platform === "meta") await setMetaStatus(ctx.user, { id: plan.entityId, action: pause ? "PAUSE" : "ACTIVATE", level: e.target.entityType === "adset" ? "adset" : undefined, actor, rationale })
       else await setGoogleCampaignStatus(ctx.user, { company: plan.company, campaignId: plan.entityId, action: pause ? "PAUSE" : "ACTIVE", actor, rationale })
     } else if (plan.platform === "meta") await setMetaBudget(ctx.user, { id: plan.entityId, dailyBudget: plan.restore, actor, rationale })
-    else await setGoogleCampaignBudget(ctx.user, { company: plan.company, campaignId: plan.entityId, dailyBudget: plan.restore, actor, rationale, expectedFingerprint: binding })
+    else {
+      // Bind verification to the immutable approved restore, never to the forward value
+      // or to the mutation response. The proposal + claim survive read/history failures.
+      const expected = proposal.summary.ownershipAfter as Awaited<ReturnType<typeof readGoogleCampaignState>> | undefined
+      if (!expected || expected.dailyBudget !== plan.restore || String(expected.campaignId) !== plan.entityId ||
+          proposal.company !== plan.company ||
+          googleBudgetFingerprint({ ...expected, dailyBudget: plan.current }) !== binding) {
+        throw new ToolError("Google undo restore binding changed — propose again")
+      }
+      await setGoogleCampaignBudget(ctx.user, { company: plan.company, campaignId: plan.entityId, dailyBudget: plan.restore, actor, rationale, expectedFingerprint: binding })
+      const result: GoogleBudgetUndoResult = { kind: "google_daily_budget_undo", originalChangeId: changeId,
+        restored: plan.restore, expected, verification: "needs_reconciliation" }
+      // Persist inverse intent/linkage before readback; never erase the original history.
+      await markUsed(proposal.id, result)
+      try {
+        const observed = await readGoogleUndoState(plan.company, plan.entityId)
+        if (googleBudgetFingerprint(observed) === googleBudgetFingerprint(expected) && observed.status === expected.status) {
+          await updateEntry(e.id, { undoneAt: new Date().toISOString(), undoneBy: actor })
+          result.verification = "readback_verified"
+        }
+      } catch { /* Unknown read/history outcome consumes the claim; no mutation retry. */ }
+      return result
+    }
     await updateEntry(e.id, { undoneAt: new Date().toISOString(), undoneBy: actor })
     return { restored: plan.restore }
   }
