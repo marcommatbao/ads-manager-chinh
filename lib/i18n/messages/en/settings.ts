@@ -2,6 +2,23 @@ import type { Translation } from "../../types"
 import type { settings as vi } from "../vi/settings"
 
 export const settings: Translation<typeof vi> = {
+  "settings.bounded.title": "Bounded policy drafts — Admin",
+  "settings.bounded.description": "Advanced draft editor: explicit off or shadow only. References do not grant approval. Manual observations read current Google state; no Ads writes. Wording pending BA review.",
+  "settings.bounded.disabled": "Execution disabled · Standing authority and runtime unverified",
+  "settings.bounded.inspect": "Inspect drafts",
+  "settings.bounded.initialize": "Initialize first-use store",
+  "settings.bounded.firstUse": "Initialize only a new persistent volume. Missing journal after initialization requires operator recovery. 409: reload and reconcile revisions; never overwrite.",
+  "settings.bounded.notLoaded": "Drafts not loaded. Inspect to check access and storage.",
+  "settings.bounded.empty": "No drafts. No production defaults are supplied.",
+  "settings.bounded.id": "Policy ID",
+  "settings.bounded.revision": "Expected repository revision (0 for new draft)",
+  "settings.bounded.json": "Advanced policy JSON — all policy fields required; policy revision must equal expected revision + 1",
+  "settings.bounded.save": "Save draft only",
+  "settings.bounded.archive": "Archive draft",
+  "settings.bounded.candidate": "Candidate JSON: companyId, accountId, campaignId, proposedValue (integer in policy moneyScale units). No current value or trusted flags.",
+  "settings.bounded.evaluate": "Read once and observe",
+  "settings.bounded.loading": "Checking…",
+  "settings.bounded.error": "Draft request failed",
   // Proposed S1 observation wording — pending BA review.
   "settings.undo.title": "Google budget undo observation",
   "settings.undo.description": "Observes current state only. Does not prove execution attribution; no replay, unlock or quota changes.",

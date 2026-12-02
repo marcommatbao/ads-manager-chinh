@@ -1,5 +1,22 @@
 // Khu "settings" — bản gốc tiếng Việt. Khoá dạng "settings.tên". Giữ NGUYÊN câu tiếng Việt đang hiển thị.
 export const settings = {
+  "settings.bounded.title": "Bản nháp chính sách giới hạn — Admin",
+  "settings.bounded.description": "Trình sửa nâng cao: chỉ off hoặc shadow. Tham chiếu không cấp quyền duyệt. Quan sát thủ công đọc trạng thái Google hiện tại; không ghi Ads. Wording chờ BA duyệt.",
+  "settings.bounded.disabled": "Thực thi bị tắt · Chưa xác minh thẩm quyền thường trực và runtime",
+  "settings.bounded.inspect": "Đọc bản nháp",
+  "settings.bounded.initialize": "Khởi tạo kho lần đầu",
+  "settings.bounded.firstUse": "Chỉ khởi tạo volume mới. Mất journal sau khởi tạo cần người vận hành phục hồi. 409: đọc lại và đối chiếu phiên bản; không ghi đè.",
+  "settings.bounded.notLoaded": "Chưa tải bản nháp. Bấm đọc để kiểm tra quyền và kho lưu trữ.",
+  "settings.bounded.empty": "Chưa có bản nháp. Không cung cấp mặc định production.",
+  "settings.bounded.id": "Mã chính sách",
+  "settings.bounded.revision": "Phiên bản kho mong đợi (0 khi tạo mới)",
+  "settings.bounded.json": "JSON chính sách nâng cao — bắt buộc đầy đủ trường; revision chính sách bằng phiên bản mong đợi + 1",
+  "settings.bounded.save": "Chỉ lưu bản nháp",
+  "settings.bounded.archive": "Lưu trữ bản nháp",
+  "settings.bounded.candidate": "JSON đề xuất: companyId, accountId, campaignId, proposedValue (số nguyên theo moneyScale chính sách). Không gửi giá trị hiện tại hoặc cờ tin cậy.",
+  "settings.bounded.evaluate": "Đọc một lần và quan sát",
+  "settings.bounded.loading": "Đang kiểm tra…",
+  "settings.bounded.error": "Yêu cầu bản nháp thất bại",
   // Proposed S1 observation wording — pending BA review.
   "settings.undo.title": "Quan sát sau hoàn tác ngân sách Google",
   "settings.undo.description": "Chỉ quan sát trạng thái hiện tại. Không chứng minh ai đã thực thi; không gửi lại, mở khóa hoặc đổi hạn mức.",
