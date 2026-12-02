@@ -18,8 +18,10 @@ export default function BoundedPolicyPanel() {
   const [firstUseConfirmed, setFirstUseConfirmed] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState("");
+  const [notice, setNotice] = useState("");
+  const [storeReady, setStoreReady] = useState(false);
   async function request(operation: "initialize" | "inspect" | "save" | "archive" | "evaluate" | "history", offset = 0) {
-    setBusy(true); setError(""); setResult("");
+    setBusy(true); setError(""); setResult(""); setNotice("");
     try {
       const command = operation === "initialize" ? { operation, confirmation: "FIRST_USE_PERSISTENT_VOLUME" }
         : operation === "inspect" ? { operation }
@@ -32,7 +34,14 @@ export default function BoundedPolicyPanel() {
       if (!response.ok) throw new Error(`${response.status}: ${body.error === "SHADOW_MIGRATION_REQUIRED" ? t("settings.bounded.migration") : body.error}`);
       if (operation === "history") { setHistory(previous => offset ? [...(previous ?? []), ...body.records] : body.records); setNextOffset(body.nextOffset); }
       if (operation === "evaluate") { setHistory(null); setNextOffset(null); }
-      if (operation === "inspect") setRecords(body.records);
+      if (operation === "inspect") {
+        setRecords(body.records); setStoreReady(true);
+        setNotice(t("settings.bounded.loaded", { count: body.records.length }));
+      }
+      if (operation === "initialize") {
+        setRecords([]); setStoreReady(true); setFirstUseConfirmed(false);
+        setNotice(t("settings.bounded.initialized"));
+      }
       setResult(JSON.stringify(body, null, 2));
       if (body.record) { setNonce(""); setHistory(null); setNextOffset(null); setRevision(String(body.record.revision)); setPolicy(JSON.stringify(body.record.policy, null, 2)); }
     } catch (e) { setError(e instanceof Error ? e.message : t("settings.bounded.error")); }
@@ -44,9 +53,12 @@ export default function BoundedPolicyPanel() {
     <p className="text-sm font-medium">{t("settings.bounded.disabled")}</p>
     <div className="flex flex-wrap gap-2">
       <Button disabled={busy} onClick={() => request("inspect")}>{t("settings.bounded.inspect")}</Button>
-      <Button disabled={busy || !firstUseConfirmed} onClick={() => request("initialize")}>{t("settings.bounded.initialize")}</Button>
+      <Button disabled={busy || !firstUseConfirmed || storeReady} onClick={() => request("initialize")}>{t("settings.bounded.initialize")}</Button>
     </div>
     <label className="flex gap-2 text-xs text-slate-500"><input type="checkbox" checked={firstUseConfirmed} disabled={busy} onChange={e => setFirstUseConfirmed(e.target.checked)} />{t("settings.bounded.firstUse")}</label>
+    {busy && <p role="status">{t("settings.bounded.loading")}</p>}
+    {notice && <p role="status" className="rounded border border-green-200 bg-green-50 p-3 text-sm text-green-900">{notice}</p>}
+    {error && <p role="alert" className="rounded border border-red-200 bg-red-50 p-3 text-sm text-red-800 break-words">{error}</p>}
     {records === null ? <p>{t("settings.bounded.notLoaded")}</p> : records.length === 0 ? <p>{t("settings.bounded.empty")}</p> :
       <ul>{records.map(r => <li key={r.policyId}><button className="underline" disabled={busy} onClick={() => { setHistory(null); setNextOffset(null); setNonce(""); setPolicyId(r.policyId); setRevision(String(r.revision)); setPolicy(JSON.stringify(r.policy, null, 2)); setResult(""); }}>{r.policyId} · {r.revision} · {r.lifecycle} · {r.policy.mode}</button></li>)}</ul>}
     <label className="block text-sm">{t("settings.bounded.id")}<input className="block w-full rounded border p-2" value={policyId} onChange={e => { setPolicyId(e.target.value); setHistory(null); setNextOffset(null); setNonce(""); }} disabled={busy} /></label>
@@ -72,8 +84,6 @@ export default function BoundedPolicyPanel() {
         </li>)}</ul>}
       {nextOffset !== null && <Button disabled={busy} onClick={() => request("history", nextOffset)}>{t("settings.bounded.moreHistory")}</Button>}
     </div>
-    {busy && <p role="status">{t("settings.bounded.loading")}</p>}
-    {error && <p role="alert" className="text-red-700">{error}</p>}
-    {result && <pre aria-live="polite" className="max-h-96 overflow-auto whitespace-pre-wrap rounded bg-slate-50 p-3 text-xs">{result}</pre>}
+    {result && <details><summary className="cursor-pointer text-sm">{t("settings.bounded.responseDetails")}</summary><pre className="max-h-96 overflow-auto whitespace-pre-wrap rounded bg-slate-50 p-3 text-xs">{result}</pre></details>}
   </section>;
 }

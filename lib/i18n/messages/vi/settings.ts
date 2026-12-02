@@ -1,5 +1,9 @@
 // Khu "settings" — bản gốc tiếng Việt. Khoá dạng "settings.tên". Giữ NGUYÊN câu tiếng Việt đang hiển thị.
 export const settings = {
+  // Đề xuất phản hồi trạng thái — chờ BA duyệt.
+  "settings.bounded.loaded": "Kho sẵn sàng. Đã đọc {count} bản nháp. Không thay đổi Google Ads.",
+  "settings.bounded.initialized": "Đã khởi tạo kho. Chưa có bản nháp; chưa bật tự động và không gửi thay đổi lên Google Ads.",
+  "settings.bounded.responseDetails": "Xem phản hồi kỹ thuật",
   "settings.bounded.history": "Lịch sử shadow thủ công đã lưu",
   "settings.bounded.loadHistory": "Tải lịch sử mới nhất",
   "settings.bounded.historyNotLoaded": "Chưa tải lịch sử. Chọn chính sách rồi tải lịch sử.",

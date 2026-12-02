@@ -2,6 +2,9 @@ import type { Translation } from "../../types"
 import type { settings as vi } from "../vi/settings"
 
 export const settings: Translation<typeof vi> = {
+  "settings.bounded.loaded": "Store ready. Loaded {count} drafts. No Google Ads changes.",
+  "settings.bounded.initialized": "Store initialized. No drafts yet; automation remains disabled and no Google Ads changes were sent.",
+  "settings.bounded.responseDetails": "View technical response",
   "settings.bounded.history": "Durable manual shadow history",
   "settings.bounded.loadHistory": "Load latest history",
   "settings.bounded.historyNotLoaded": "History not loaded. Select a policy and load history.",
