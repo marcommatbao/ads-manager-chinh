@@ -30,7 +30,7 @@ The response contains policy revision/hash, read start/end times, actual current
 
 Every observation is `BLOCKED`, `candidate: false`, `executionAllowed: false`, with `AUTHORITY_UNVERIFIED`, `RUNTIME_UNVERIFIED`, `SOURCE_UNVERIFIED`, and `QUOTA_UNVERIFIED`, plus relevant draft reasons. Missing standing authority is not filled from owner/approver strings. The result does not predict execution eligibility or certify provider consent.
 
-**Observation persistence is deferred:** results explicitly return `persisted: false`. The existing repository's strict hash journal currently models draft transitions only; adding observation records needs a reviewed versioned bounded-retention/hash/recovery contract under that same OS lock. This slice deliberately adds no independently written shadow JSON and does not alter that journal's schema. Draft save/archive audit remains persisted by the existing repository. There is no durable shadow history, coverage metric, restart proof or scheduled occurrence dedupe to claim here.
+**Historical baseline (superseded by [S4 durable manual shadow](S4-DURABLE-MANUAL-SHADOW.md)): observation persistence was deferred.** results explicitly return `persisted: false`. The existing repository's strict hash journal currently models draft transitions only; adding observation records needs a reviewed versioned bounded-retention/hash/recovery contract under that same OS lock. This slice deliberately adds no independently written shadow JSON and does not alter that journal's schema. Draft save/archive audit remains persisted by the existing repository. There is no durable shadow history, coverage metric, restart proof or scheduled occurrence dedupe to claim here.
 
 ## Panel and acceptance
 
@@ -41,3 +41,7 @@ Offline verification uses synthetic users/providers and temporary stores. Actual
 Main independent verification: **203 focused tests passed,0 failed/0 skipped**, focused lint0, TypeScript0 before final UI-only confirmation change and final production build exit0. Built-artifact browser fixture passed explicit first-use checkbox, initialize/no-execution, save/inspect/archive draft and section no-overflow375/768/1280. Real temporary login/data/keys only; fixture server stopped. Manual provider read has a5-second deadline; a late response cannot persist/execute, covered by a regression. No runtime migration, live policy initialization, provider mutation or deployment performed.
 
 S0 runtime/source qualification, S2 broader inventory, S3 standing authority, durable S4 observations/scheduler/window acceptance, and all S5 consent/activation work remain incomplete. This is a publishable **draft-management/manual-assessment milestone**, not completion of S2–S5.
+
+## Durable manual-history follow-on
+
+The current follow-on implementation adds explicit v2 journal migration and durable manual observations/history; see [S4-DURABLE-MANUAL-SHADOW.md](S4-DURABLE-MANUAL-SHADOW.md) for the updated nonce/API/storage contract and operator procedure. The verification numbers above describe the prior baseline, not this follow-on. Standing authority, scheduled shadow and activation remain gated.

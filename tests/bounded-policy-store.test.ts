@@ -49,6 +49,14 @@ async function nativeWorkers(actions: string[], expectedRevision = 0, wait = 100
         try {
           const action = ${JSON.stringify(action)};
           if (action === 'initialize') await repository.initialize(null);
+          else if (action === 'observe') {
+            const prior = await repository.read('draft');
+            await repository.appendObservation({ policyId: 'draft', revision: prior.revision, policyHash: prior.hash,
+              nonce: '11111111-1111-4111-8111-111111111111', companyId: 'company', accountId: '123', campaignId: '456',
+              proposedValue: 950, currentValue: 1000, currency: 'USD', policyCurrency: 'USD', moneyScale: 100,
+              startedAtMs: 100, readCompletedAtMs: 110, dataObservedAtMs: null, sourceAdapter: 'readGoogleCampaignState',
+              status: 'blocked', reasons: ['AUTHORITY_UNVERIFIED', 'RUNTIME_UNVERIFIED', 'SOURCE_UNVERIFIED', 'QUOTA_UNVERIFIED'] }, null);
+          }
           else if (action === 'archive') await repository.archive({ policyId: 'draft', expectedRevision: ${expectedRevision} }, null);
           else await repository.save({ policyId: 'draft', expectedRevision: ${expectedRevision},
             policy: ${JSON.stringify({ ...policy, revision: String(expectedRevision + 1) })} }, null);
@@ -99,6 +107,19 @@ describe("nonexecuting draft repository", () => {
     expect(await repo().audit()).toHaveLength(3);
     await expect(save(repo(), 3)).rejects.toThrow("DRAFT_ARCHIVED");
     await expect(repo().archive({ policyId: "draft", expectedRevision: 3 }, session)).rejects.toThrow("DRAFT_ARCHIVED");
+  });
+  it("deduplicates immutable shadow events across independent native processes and restart", async () => {
+    await repo().initialize(session);
+    await save(repo(), 0, { accountIds: ["123"], campaignIds: ["456"] });
+    const before = await repo().audit();
+    expect(await nativeWorkers(["observe", "observe", "observe"])).toEqual([{ ok: true }, { ok: true }, { ok: true }]);
+    const journal = JSON.parse(await fs.readFile(filePath, "utf8"));
+    expect(journal.observations).toHaveLength(1);
+    expect(await repo().audit()).toEqual(before);
+    expect((await repo().shadow({ policyId: "draft" }, session)).records[0].eventId).toBe(journal.observations[0].eventId);
+    journal.observations[0].proposedValue++;
+    await fs.writeFile(filePath, JSON.stringify(journal));
+    await expect(repo().read("draft")).rejects.toThrow("INVALID_SHADOW_JOURNAL");
   });
   it("checks current revision under the shared lock across repository instances", async () => {
     await repo().initialize(session);

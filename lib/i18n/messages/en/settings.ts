@@ -2,6 +2,19 @@ import type { Translation } from "../../types"
 import type { settings as vi } from "../vi/settings"
 
 export const settings: Translation<typeof vi> = {
+  "settings.bounded.history": "Durable manual shadow history",
+  "settings.bounded.loadHistory": "Load latest history",
+  "settings.bounded.historyNotLoaded": "History not loaded. Select a policy and load history.",
+  "settings.bounded.historyEmpty": "No persisted observations for this policy.",
+  "settings.bounded.moreHistory": "Load older observations",
+  "settings.bounded.migration": "History requires an operator offline migration with a verified backup. Draft editing remains available.",
+  "settings.bounded.uncertain": "No Ads changes. Every observation remains blocked. If a response is lost, repeat with the same nonce; use a new observation only for a new read.",
+  "settings.bounded.newObservation": "Start a new observation",
+  "settings.bounded.readError": "Read failed — current state unknown",
+  "settings.bounded.blocked": "Blocked — execution disabled",
+  "settings.bounded.readAt": "Read completed at",
+  "settings.bounded.sourceUnknown": "Analytical source time and sample count are unknown. Read time is not source freshness.",
+  "settings.bounded.scale": "Money scale",
   "settings.bounded.title": "Bounded policy drafts — Admin",
   "settings.bounded.description": "Advanced draft editor: explicit off or shadow only. References do not grant approval. Manual observations read current Google state; no Ads writes. Wording pending BA review.",
   "settings.bounded.disabled": "Execution disabled · Standing authority and runtime unverified",

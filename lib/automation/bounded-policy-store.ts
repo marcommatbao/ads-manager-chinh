@@ -16,10 +16,32 @@ const entrySchema = z.strictObject({
   actor: actorSchema, atMs: revision, previousHash: z.string().regex(/^[a-f0-9]{64}$/).nullable(),
   hash: z.string().regex(/^[a-f0-9]{64}$/),
 });
-const storeSchema = z.strictObject({ schemaVersion: z.literal(1), audit: z.array(entrySchema) });
+const hashSchema = z.string().regex(/^[a-f0-9]{64}$/);
+const observationInputSchema = z.strictObject({
+  policyId: ref, revision: revision.positive(), policyHash: hashSchema,
+  nonce: z.string().uuid(), companyId: ref, accountId: z.string().regex(/^\d{1,20}$/),
+  campaignId: z.string().regex(/^\d{1,15}$/), proposedValue: revision.positive(),
+  startedAtMs: revision, readCompletedAtMs: revision, dataObservedAtMs: z.null(),
+  currentValue: revision.positive().nullable(), currency: z.string().regex(/^[A-Z]{3}$/).nullable(),
+  policyCurrency: z.string().regex(/^[A-Z]{3}$/), sourceAdapter: z.literal("readGoogleCampaignState"),
+  moneyScale: revision.positive(), status: z.enum(["blocked", "read_failed"]),
+  reasons: z.array(z.enum(["AUTHORITY_UNVERIFIED", "RUNTIME_UNVERIFIED", "SOURCE_UNVERIFIED", "QUOTA_UNVERIFIED",
+    "MODE_OFF", "OUTSIDE_VALIDITY", "CURRENCY_MISMATCH", "OWNERSHIP_UNVERIFIED", "NO_CHANGE", "DIRECTION",
+    "BUDGET_BOUNDS", "CHANGE_CAP", "SOURCE_READ_TIMEOUT", "SOURCE_READ_FAILED", "CURRENT_MAPPING_MISMATCH", "CURRENT_VALUE_UNVERIFIED"])).min(4).max(20),
+});
+const observationSchema = observationInputSchema.safeExtend({
+  eventId: z.string().uuid(), actor: actorSchema, atMs: revision,
+  previousHash: hashSchema.nullable(), hash: hashSchema, executionAllowed: z.literal(false),
+});
+const storeSchema = z.discriminatedUnion("schemaVersion", [
+  z.strictObject({ schemaVersion: z.literal(1), audit: z.array(entrySchema) }),
+  z.strictObject({ schemaVersion: z.literal(2), audit: z.array(entrySchema), observations: z.array(observationSchema).max(10000) }),
+]);
+export type ShadowObservation = z.infer<typeof observationSchema>;
+export type ShadowObservationInput = z.infer<typeof observationInputSchema>;
 export type BoundedDraftRecord = z.infer<typeof entrySchema>;
 type Store = z.infer<typeof storeSchema>;
-export type DraftOperation = "initialize" | "create" | "update" | "archive";
+export type DraftOperation = "initialize" | "create" | "update" | "archive" | "observe" | "history" | "migrate";
 export interface DraftRepositoryOptions {
   filePath: string;
   /** Trusted server adapter must authenticate and authorize the context independently.
@@ -58,6 +80,26 @@ function validate(value: unknown): Store {
     current.set(entry.policyId, entry);
     previousHash = hash;
     lastTime = entry.atMs;
+  }
+  if (store.schemaVersion === 2) {
+    let previous: string | null = null;
+    let time = 0;
+    const nonces = new Set<string>(), ids = new Set<string>();
+    for (const e of store.observations) {
+      const { hash, ...body } = e;
+      const policy = store.audit.find(p => p.hash === e.policyHash);
+      if (hash !== digest(body) || e.previousHash !== previous || e.atMs < time ||
+          e.startedAtMs > e.readCompletedAtMs || e.readCompletedAtMs > e.atMs ||
+          !policy || policy.policyId !== e.policyId || policy.revision !== e.revision || policy.lifecycle !== "draft" ||
+          !policy.policy.companyIds.includes(e.companyId) || !policy.policy.accountIds.includes(e.accountId) ||
+          !policy.policy.campaignIds.includes(e.campaignId) || e.moneyScale !== policy.policy.moneyScale || e.policyCurrency !== policy.policy.currency ||
+          nonces.has(e.nonce) || ids.has(e.eventId) ||
+          (e.status === "read_failed" ? e.currentValue !== null : e.currentValue === null) ||
+          !["AUTHORITY_UNVERIFIED", "RUNTIME_UNVERIFIED", "SOURCE_UNVERIFIED", "QUOTA_UNVERIFIED"].every(r => (e.reasons as string[]).includes(r))) {
+        throw new Error("INVALID_SHADOW_JOURNAL");
+      }
+      nonces.add(e.nonce); ids.add(e.eventId); previous = hash; time = e.atMs;
+    }
   }
   return store;
 }
@@ -134,6 +176,8 @@ export function createBoundedPolicyDraftRepository(options: DraftRepositoryOptio
       await safeTarget(filePath, initialize);
       if (initialize) await fs.link(temporary, filePath); // Atomic no-clobber publication (EEXIST fails closed).
       else await fs.rename(temporary, filePath);
+      const directory = await fs.open(dirname(filePath), constants.O_RDONLY);
+      try { await directory.sync(); } finally { await directory.close(); }
     } finally {
       await handle.close();
       await fs.unlink(temporary).catch(error => { if (error.code !== "ENOENT") throw error; });
@@ -152,7 +196,7 @@ export function createBoundedPolicyDraftRepository(options: DraftRepositoryOptio
         try { await fs.lstat(filePath); }
         catch (error) {
           if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-          await persist({ schemaVersion: 1, audit: [] }, () => recheck(context, "initialize", null, verifiedActor), true);
+          await persist({ schemaVersion: 2, audit: [], observations: [] }, () => recheck(context, "initialize", null, verifiedActor), true);
           return;
         }
         await load(); // Existing data is never reset, including malformed files.
@@ -167,6 +211,67 @@ export function createBoundedPolicyDraftRepository(options: DraftRepositoryOptio
       return [...new Map(store.audit.map(e => [e.policyId, e])).values()];
     },
     async audit(): Promise<BoundedDraftRecord[]> { return (await load()).audit; },
+    /** Operator-only: never called by an HTTP/page handler. Writers must be quiesced. */
+    async migrateOffline(input: { confirmation: "OFFLINE_BACKUP_VERIFIED"; backupPath: string }, context: unknown) {
+      if (input.confirmation !== "OFFLINE_BACKUP_VERIFIED" || dirname(resolve(input.backupPath)) !== dirname(filePath) || resolve(input.backupPath) === filePath) throw new Error("INVALID_MIGRATION");
+      return withLock(async () => {
+        const store = await load();
+        if (store.schemaVersion !== 1) throw new Error("MIGRATION_NOT_REQUIRED");
+        const verifiedActor = await actor(context, "migrate", null);
+        // Preserve the exact pre-migration bytes and first-use marker, exclusive/no overwrite.
+        const marker = `${filePath}.initialized`;
+        await safeTarget(marker);
+        const bytes = await fs.readFile(filePath);
+        const markerBytes = await fs.readFile(marker);
+        const backup = await fs.open(input.backupPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
+        try { await backup.writeFile(bytes); await backup.sync(); } finally { await backup.close(); }
+        const backupMarker = await fs.open(`${input.backupPath}.initialized`, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
+        try { await backupMarker.writeFile(markerBytes); await backupMarker.sync(); } finally { await backupMarker.close(); }
+        if (!bytes.equals(await fs.readFile(input.backupPath)) || !markerBytes.equals(await fs.readFile(`${input.backupPath}.initialized`))) throw new Error("BACKUP_VERIFICATION_FAILED");
+        validate(JSON.parse(await fs.readFile(input.backupPath, "utf8")));
+        await persist({ schemaVersion: 2, audit: store.audit, observations: [] }, () => recheck(context, "migrate", null, verifiedActor));
+      });
+    },
+    async shadow(input: { policyId: string; policyHash?: string; nonce?: string; binding?: unknown; offset?: number; limit?: number }, context: unknown) {
+      return withLock(async () => {
+        const store = await load();
+        const prior = store.audit.findLast(e => e.policyId === input.policyId);
+        if (!prior) throw new Error("DRAFT_REVISION_CONFLICT");
+        const verifiedActor = await actor(context, "history", input.policyId);
+        if (input.policyHash && (prior.hash !== input.policyHash || prior.lifecycle !== "draft")) throw new Error("DRAFT_REVISION_CONFLICT");
+        if (store.schemaVersion !== 2) throw new Error("SHADOW_MIGRATION_REQUIRED");
+        const duplicate = input.nonce ? store.observations.find(e => e.nonce === input.nonce) : undefined;
+        if (duplicate && (duplicate.actor.subjectRef !== verifiedActor.subjectRef || duplicate.policyId !== input.policyId || duplicate.policyHash !== input.policyHash ||
+            canonical([duplicate.companyId, duplicate.accountId, duplicate.campaignId, duplicate.proposedValue]) !== canonical(input.binding))) throw new Error("SHADOW_NONCE_CONFLICT");
+        const offset = revision.parse(input.offset ?? 0), limit = z.number().int().min(1).max(50).parse(input.limit ?? 20);
+        const rows = store.observations.filter(e => e.policyId === input.policyId);
+        const end = Math.min(offset || rows.length, rows.length), start = Math.max(0, end - limit);
+        await recheck(context, "history", input.policyId, verifiedActor);
+        return { duplicate, records: rows.slice(start, end).reverse(), nextOffset: start || null };
+      });
+    },
+    async appendObservation(input: ShadowObservationInput, context: unknown): Promise<ShadowObservation> {
+      const command = observationInputSchema.parse(input);
+      return withLock(async () => {
+        const store = await load();
+        if (store.schemaVersion !== 2) throw new Error("SHADOW_MIGRATION_REQUIRED");
+        const prior = store.audit.findLast(e => e.policyId === command.policyId);
+        if (!prior || prior.hash !== command.policyHash || prior.revision !== command.revision || prior.lifecycle !== "draft") throw new Error("DRAFT_REVISION_CONFLICT");
+        const verifiedActor = await actor(context, "observe", command.policyId);
+        const duplicate = store.observations.find(e => e.nonce === command.nonce);
+        if (duplicate) {
+          if (duplicate.actor.subjectRef !== verifiedActor.subjectRef || duplicate.policyHash !== command.policyHash ||
+              canonical([duplicate.companyId, duplicate.accountId, duplicate.campaignId, duplicate.proposedValue]) !== canonical([command.companyId, command.accountId, command.campaignId, command.proposedValue])) throw new Error("SHADOW_NONCE_CONFLICT");
+          return duplicate;
+        }
+        if (store.observations.length >= 10000) throw new Error("SHADOW_CAPACITY_REACHED");
+        const body = { ...command, eventId: randomUUID(), actor: verifiedActor, atMs: now(),
+          executionAllowed: false as const, previousHash: store.observations.at(-1)?.hash ?? null };
+        const entry = observationSchema.parse({ ...body, hash: digest(body) });
+        await persist({ ...store, observations: [...store.observations, entry] }, () => recheck(context, "observe", command.policyId, verifiedActor));
+        return entry;
+      });
+    },
     async save(input: { policyId: string; expectedRevision: number; policy: unknown }, context: unknown): Promise<BoundedDraftRecord> {
       const command = z.strictObject({ policyId: ref, expectedRevision: revision, policy: draftSchema }).parse(input);
       return withLock(async () => {

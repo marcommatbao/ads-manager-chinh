@@ -1,5 +1,18 @@
 // Khu "settings" — bản gốc tiếng Việt. Khoá dạng "settings.tên". Giữ NGUYÊN câu tiếng Việt đang hiển thị.
 export const settings = {
+  "settings.bounded.history": "Lịch sử shadow thủ công đã lưu",
+  "settings.bounded.loadHistory": "Tải lịch sử mới nhất",
+  "settings.bounded.historyNotLoaded": "Chưa tải lịch sử. Chọn chính sách rồi tải lịch sử.",
+  "settings.bounded.historyEmpty": "Chưa có quan sát đã lưu cho chính sách này.",
+  "settings.bounded.moreHistory": "Tải quan sát cũ hơn",
+  "settings.bounded.migration": "Lịch sử cần người vận hành chuyển đổi offline với bản sao lưu đã kiểm chứng. Vẫn có thể sửa bản nháp.",
+  "settings.bounded.uncertain": "Không thay đổi Ads. Mọi quan sát đều bị chặn. Nếu mất phản hồi, gửi lại cùng nonce; chỉ tạo quan sát mới khi cần đọc lại.",
+  "settings.bounded.newObservation": "Bắt đầu quan sát mới",
+  "settings.bounded.readError": "Đọc thất bại — chưa rõ trạng thái hiện tại",
+  "settings.bounded.blocked": "Bị chặn — thực thi đã tắt",
+  "settings.bounded.readAt": "Hoàn tất lượt đọc lúc",
+  "settings.bounded.sourceUnknown": "Chưa rõ thời điểm dữ liệu phân tích và số mẫu. Thời điểm đọc không chứng minh độ mới nguồn.",
+  "settings.bounded.scale": "Thang tiền",
   "settings.bounded.title": "Bản nháp chính sách giới hạn — Admin",
   "settings.bounded.description": "Trình sửa nâng cao: chỉ off hoặc shadow. Tham chiếu không cấp quyền duyệt. Quan sát thủ công đọc trạng thái Google hiện tại; không ghi Ads. Wording chờ BA duyệt.",
   "settings.bounded.disabled": "Thực thi bị tắt · Chưa xác minh thẩm quyền thường trực và runtime",
