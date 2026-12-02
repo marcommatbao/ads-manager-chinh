@@ -6,6 +6,12 @@ import { spawn } from "node:child_process"
 import { ProposalClaims, proposalPayloadHash } from "../lib/mcp/proposal-claims"
 import { getProposalForApply, markUsed, saveProposal, type Proposal } from "../lib/mcp/proposals"
 
+const authMember = vi.hoisted(() => ({ get: vi.fn() }))
+vi.mock("@/lib/team", () => ({ getMember: authMember.get }))
+vi.mock("@/lib/login-domain", () => ({ isAllowedLoginEmail: () => true }))
+import { authenticateMcp } from "../lib/mcp/auth"
+import { createKey, revokeKey } from "../lib/mcp/store"
+
 const root = process.cwd()
 let dir: string, file: string, json: string, p: Proposal
 const opened: ProposalClaims[] = []
@@ -177,4 +183,17 @@ it("migration retains unknown quota without resetting the daily count", () => {
   const migrated = new ProposalClaims(file, { migrateObservations: true }); opened.push(migrated)
   p = { ...p, id: "prop_second_quota" }; write(p)
   expect(() => migrated.claim({ ...input(), readGates: () => ({ ...gates(), maxWritesPerDay: 1 }) }, now)).toThrow(/Daily/)
+})
+
+it("real key revocation blocks fresh MCP authentication before member lookup or admission", async () => {
+  // Synthetic key exists only in temp storage; never consume a workspace/runtime key.
+  authMember.get.mockResolvedValue({ id: "user", name: "Fixture", email: "fixture@example.invalid",
+    role: "admin_mbc", company_access: ["MBC"], is_active: true, status: "active", must_change_password: false })
+  const { key, secret } = await createKey({ userId: "user", name: "offline fixture", mode: "write" })
+  expect(await authenticateMcp(`Bearer ${secret}`)).toMatchObject({ ok: true, ctx: { key: { id: key.id } } })
+  expect(await revokeKey(key.id, "user", false)).toBe(true)
+  authMember.get.mockClear()
+  expect(await authenticateMcp(`Bearer ${secret}`)).toMatchObject({ ok: false, status: 401 })
+  expect(authMember.get).not.toHaveBeenCalled()
+  expect(open().observe(p.id, "key")).toBeNull()
 })

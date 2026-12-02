@@ -2,12 +2,11 @@ import { beforeEach, afterEach, it, expect, vi } from "vitest"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-const m = vi.hoisted(() => ({ query: vi.fn(), update: vi.fn(), status: vi.fn(), validate: vi.fn(), record: vi.fn(), entry: vi.fn(), markUndone: vi.fn(), mapping: { MBC: "2190685994" } }))
+const m = vi.hoisted(() => ({ query: vi.fn(), update: vi.fn(), status: vi.fn(), validate: vi.fn(), record: vi.fn(), entry: vi.fn(), markUndone: vi.fn(), settings: { writesEnabled: true, maxWritesPerDay: 20 }, writesToday: vi.fn(() => 0), mapping: { MBC: "2190685994" } }))
 vi.mock("@/lib/google-ads-client", () => ({ GOOGLE_CUSTOMER_IDS: m.mapping, getGoogleAdsCustomer: () => ({ query: m.query, campaignBudgets: { update: m.update }, campaigns: { update: m.status }, mutateResources: m.validate }) }))
-vi.mock("@/lib/permissions", () => ({ hasPermission: () => true, canAccessCompany: () => true, getCompaniesForRole: () => ["MBC"] }))
 vi.mock("@/lib/companies", () => ({ isCompany: (c: string) => c === "MBC", companyIds: () => ["MBC"] }))
 vi.mock("@/lib/mutation-guard", () => ({ checkRecentCampaignMutation: () => ({ hasConflict: false }), recordCampaignMutation: m.record }))
-vi.mock("@/lib/mcp/store", () => ({ readSettings: () => ({ writesEnabled: true, maxWritesPerDay: 20 }), writesToday: () => 0, appendAudit: vi.fn() }))
+vi.mock("@/lib/mcp/store", () => ({ readSettings: () => m.settings, writesToday: m.writesToday, appendAudit: vi.fn() }))
 vi.mock("@/lib/decision-memory/store", () => ({ getById: m.entry, updateEntry: m.markUndone }))
 vi.mock("@/lib/write-guard", () => ({}))
 vi.mock("@/lib/case/store", () => ({}))
@@ -35,6 +34,9 @@ const propose = () => call("propose_budget_change", { platform: "google", compan
 const apply = (proposal_id: string) => call("apply_change", { proposal_id, confirm: "XAC NHAN" })
 beforeEach(() => {
   vi.clearAllMocks()
+  m.settings.writesEnabled = true; m.settings.maxWritesPerDay = 20; m.writesToday.mockReturnValue(0)
+  ctx.user.role = "admin_mbc"; ctx.key.mode = "write"
+  vi.stubGlobal("fetch", vi.fn(() => { throw new Error("Outbound forbidden") }))
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "google-budget-test-"))
   vi.spyOn(process, "cwd").mockReturnValue(dir)
   amount = 200000; budget = "customers/2190685994/campaignBudgets/123"; shared = false; refs = 1; links = [campaign]; m.mapping.MBC = "2190685994"
@@ -46,7 +48,7 @@ beforeEach(() => {
 })
 afterEach(() => { expect(m.status).not.toHaveBeenCalled();
   for (const [ops] of m.validate.mock.calls) expect(JSON.stringify(ops)).not.toMatch(/ENABLED|ACTIVE/)
-  vi.restoreAllMocks(); fs.rmSync(dir, { recursive: true, force: true }) })
+  vi.unstubAllGlobals(); vi.restoreAllMocks(); fs.rmSync(dir, { recursive: true, force: true }) })
 it("real apply path verifies readback; immediate dm undo bypasses only budget cooldown", async () => {
   const p = await propose()
   expect(p.ownershipBefore).toMatchObject({ accountId: "2190685994", currency: "VND", budgetResourceName: budget, dailyBudget: 200000, budgetOwnership: { safe: true } })
@@ -237,5 +239,55 @@ it("history failure after provider submission retains original/restore proposal 
     payload: { changeId: "dm:dm-test" }, summary: { restore: 200000, ownershipAfter: { dailyBudget: 200000, budgetResourceName: budget } },
   })
   expect((await apply(undo.proposal_id)).error).toBeTruthy()
+  expect(m.update).toHaveBeenCalledTimes(2)
+})
+
+it.each(["role", "company", "readKey", "switch", "cap", "expired", "used", "amount", "confirm"])("budget callback denies %s before provider write", async mode => {
+  const p = await propose()
+  if (mode === "role") ctx.user.role = "viewer_mbc"
+  if (mode === "company") ctx.user.role = "admin_mbi"
+  if (mode === "readKey") ctx.key.mode = "read"
+  if (mode === "switch") m.settings.writesEnabled = false
+  if (mode === "cap") m.writesToday.mockReturnValue(20)
+  if (mode === "amount") amount = 205000
+  if (mode === "expired" || mode === "used") {
+    const file = path.join(dir, "data", "mcp-proposals.json")
+    const data = JSON.parse(fs.readFileSync(file, "utf8"))
+    if (mode === "expired") {
+      data.proposals[0].createdAt = new Date(Date.now() - 120000).toISOString()
+      data.proposals[0].expiresAt = new Date(Date.now() - 60000).toISOString()
+    } else data.proposals[0].usedAt = new Date().toISOString()
+    fs.writeFileSync(file, JSON.stringify(data))
+  }
+  expect((await call("apply_change", { proposal_id: p.proposal_id, confirm: mode === "confirm" ? "approved" : "XAC NHAN" })).error).toBeTruthy()
+  expect(m.update).not.toHaveBeenCalled()
+  expect(claimStatus(p.proposal_id)).toBeUndefined()
+})
+it.each(["role", "company", "readKey", "cap"])("undo callback denies %s after proposal", async mode => {
+  await apply((await propose()).proposal_id)
+  const undo = await call("propose_undo", { changeId: "dm:dm-test" })
+  if (mode === "role") ctx.user.role = "viewer_mbc"
+  if (mode === "company") ctx.user.role = "admin_mbi"
+  if (mode === "readKey") ctx.key.mode = "read"
+  if (mode === "cap") m.settings.maxWritesPerDay = 1 // existing forward reservation, audit mock remains zero
+  expect((await apply(undo.proposal_id)).error).toBeTruthy()
+  expect(m.update).toHaveBeenCalledTimes(1)
+  expect(m.markUndone).not.toHaveBeenCalled()
+  expect(claimStatus(undo.proposal_id)).toBeUndefined()
+})
+it("rechecks daily cap inside admission after provider fingerprint read", async () => {
+  const p = await propose(), query = m.query.getMockImplementation()!
+  m.query.mockImplementation(async (q: string) => { m.settings.maxWritesPerDay = 0; return query(q) })
+  expect((await apply(p.proposal_id)).error).toMatch(/Daily/)
+  expect(m.update).not.toHaveBeenCalled()
+  expect(claimStatus(p.proposal_id)).toBeUndefined()
+})
+it("restored fingerprint after undo cannot bypass forward budget cooldown", async () => {
+  const first = await propose(), stale = await propose()
+  await apply(first.proposal_id)
+  await apply((await call("propose_undo", { changeId: "dm:dm-test" })).proposal_id)
+  expect(amount).toBe(200000)
+  expect((await apply(stale.proposal_id)).error).toMatch(/reconciliation/)
+  expect(claimStatus(stale.proposal_id)).toBe("unknown") // post-claim rejection stays conservative
   expect(m.update).toHaveBeenCalledTimes(2)
 })
