@@ -1,5 +1,12 @@
 # AdsCommand — deployment targets
 
+## 2026-12-02 — Coolify cũ đã dừng theo yêu cầu người dùng
+
+- Người dùng xác nhận dùng `https://adscommand-chinh.vibe.tinhgon.xyz` làm đích hiện tại và yêu cầu dừng toàn bộ app Coolify cũ.
+- Main kiểm tra đúng app `s4ys4p3oy0byc8x99k68hsgk`, domain `https://ads-manager.mk.dev.matbao.ai`, gửi POST stop và đọc lại API: `exited:unhealthy` (đã thoát; không phải app đang chạy lỗi health).
+- Không xóa application, volume, credentials hoặc cấu hình. Không tự start/redeploy bản Coolify này; các lệnh vận hành lịch sử bên dưới chỉ dùng khi có yêu cầu khôi phục rõ ràng.
+- Vibe Host `/api/health` trả200 sau khi dừng Coolify. Lead/Order duplicate có bằng chứng hai Workflow runs sát nhau và hai app cùng tồn tại; chưa đối chiếu payload từng request để kết luận nhân quả hoàn toàn. Theo dõi sự kiện mới sau khi dừng; không phát lại dữ liệu cũ để thử.
+
 ## User-corrected update target — 2026-11-30
 
 **The application the user currently wants updated is https://adscommand-chinh.vibe.tinhgon.xyz/.** Do not substitute the Coolify app below or create a duplicate.
