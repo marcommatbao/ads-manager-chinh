@@ -126,3 +126,55 @@ it("same ID cannot be admitted again even with an updated matching payload snaps
   p = { ...p, payload: { id: "different", action: "enable" } }; write(p)
   expect(() => s.claim(input(), now)).toThrow(/already claimed/)
 })
+
+function undoProposal(): Proposal {
+  const before = { campaignId: 123, name: "fixture", status: "ENABLED", resourceName: "customers/456/campaigns/123",
+    budgetResourceName: "customers/456/campaignBudgets/789", accountId: "456", currency: "VND", dailyBudget: 285000,
+    budgetOwnership: { explicitlyShared: false, referenceCount: 1, linkedCampaigns: ["customers/456/campaigns/123"], safe: true } }
+  return { ...p, kind: "undo", company: "MBC", target: "undo:dm:original", payload: { changeId: "dm:original" },
+    fingerprint: JSON.stringify([before.accountId, before.currency, before.resourceName, before.budgetResourceName, before.dailyBudget, before.budgetOwnership]),
+    summary: { company: "MBC", entityId: "123", field: "daily_budget", current: 285000, restore: 300000,
+      account_id: "456", currency: "VND", ownershipBefore: before, ownershipAfter: { ...before, dailyBudget: 300000 } } }
+}
+it("explicit additive migration preserves unknown through restart; observations never permit reapply", () => {
+  p = undoProposal(); write(p)
+  const s = open(), receipt = s.claim(input(), now)
+  s.settle(receipt, "unknown", now + 1); s.close()
+  const legacy = open()
+  const observation = { proposal: p, actorId: "human", expectedRevision: 0, readStartedAt: now + 2, observed: p.summary.ownershipAfter }
+  expect(() => legacy.recordUndoObservation(observation, now + 3)).toThrow()
+  legacy.close()
+  const migrated = new ProposalClaims(file, { migrateObservations: true }); opened.push(migrated)
+  expect(migrated.observe(p.id, "key")?.status).toBe("unknown")
+  expect(migrated.recordUndoObservation(observation, now + 3)).toMatchObject({ revision: 1, outcome: "desired_state_observed", executionProven: false, retryAllowed: false })
+  migrated.close()
+  const restarted = open()
+  expect(() => restarted.recordUndoObservation(observation, now + 4)).toThrow(/revision conflict/)
+  expect(restarted.recordUndoObservation({ ...observation, expectedRevision: 1, readFailed: true }, now + 5)).toMatchObject({ revision: 2, outcome: "read_failed" })
+  expect(restarted.undoObservations(p).map(o => [o.revision, o.outcome])).toEqual([[1, "desired_state_observed"], [2, "read_failed"]])
+  expect(restarted.undoObservations(p, 1)).toHaveLength(1)
+  expect(() => restarted.undoObservations({ ...p, userId: "foreign" })).toThrow()
+  expect(restarted.observe(p.id, "key")?.status).toBe("unknown")
+  expect(() => restarted.claim(input(), now + 6)).toThrow(/already claimed/)
+  expect(JSON.parse(fs.readFileSync(json, "utf8")).proposals[0]).toEqual(p)
+})
+it("fences competing connections and rejects modified scope/hash, verified claims and pre-claim reads", () => {
+  p = undoProposal(); write(p)
+  const s = new ProposalClaims(file, { migrateObservations: true }); opened.push(s)
+  const receipt = s.claim(input(), now), other = open()
+  const observation = { proposal: p, actorId: "human", expectedRevision: 0, readStartedAt: now, observed: p.summary.ownershipAfter }
+  expect(() => s.recordUndoObservation({ ...observation, readStartedAt: now - 1 }, now)).toThrow()
+  expect(() => s.recordUndoObservation({ ...observation, proposal: { ...p, userId: "foreign" } }, now)).toThrow(/mismatch/)
+  s.recordUndoObservation(observation, now)
+  expect(() => other.recordUndoObservation(observation, now)).toThrow(/revision conflict/)
+  s.settle(receipt, "verified", now)
+  expect(() => other.recordUndoObservation({ ...observation, expectedRevision: 1 }, now)).toThrow(/mismatch/)
+})
+
+it("migration retains unknown quota without resetting the daily count", () => {
+  const s = open(), receipt = s.claim(input(), now)
+  s.settle(receipt, "unknown", now); s.close()
+  const migrated = new ProposalClaims(file, { migrateObservations: true }); opened.push(migrated)
+  p = { ...p, id: "prop_second_quota" }; write(p)
+  expect(() => migrated.claim({ ...input(), readGates: () => ({ ...gates(), maxWritesPerDay: 1 }) }, now)).toThrow(/Daily/)
+})

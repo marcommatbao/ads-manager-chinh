@@ -1,6 +1,7 @@
 "use client"
 // Cài đặt → Kết nối Claude (MCP) — task #7142. Tạo / thu hồi khoá MCP, hướng dẫn nối Claude Code / Desktop,
 // Super Admin chỉnh công tắc ghi + hạn mức. Khoá thô chỉ hiện một lần sau khi tạo.
+import { UndoObservationPanel } from "@/components/settings/undo-observation-panel"
 import { useCallback, useEffect, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -100,6 +101,8 @@ export default function ClaudeSettingsPage() {
           {data.settings.writesEnabled ? t("settings.claude.writesOnBanner") : t("settings.claude.writesOffBanner")}
         </div>
       )}
+
+      {data?.isSuperAdmin && <UndoObservationPanel />}
 
       {data?.isSuperAdmin && <section className="space-y-2 rounded-xl border border-slate-200 p-4 text-sm">
         <Button variant="outline" disabled={!data || diagnosticBusy} onClick={diagnose}>{t(diagnosticBusy ? "settings.claude.diagnostics.busy" : "settings.claude.diagnostics.button")}</Button>

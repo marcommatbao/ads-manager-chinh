@@ -2,6 +2,23 @@ import type { Translation } from "../../types"
 import type { settings as vi } from "../vi/settings"
 
 export const settings: Translation<typeof vi> = {
+  // Proposed S1 observation wording — pending BA review.
+  "settings.undo.title": "Google budget undo observation",
+  "settings.undo.description": "Observes current state only. Does not prove execution attribution; no replay, unlock or quota changes.",
+  "settings.undo.proposal": "Exact proposal ID",
+  "settings.undo.inspect": "Inspect record",
+  "settings.undo.observe": "Read state once",
+  "settings.undo.empty": "Enter a proposal ID to inspect.",
+  "settings.undo.loading": "Checking…",
+  "settings.undo.forbidden": "Access denied or session expired.",
+  "settings.undo.error": "Unable to inspect. Reload the record before another observation.",
+  "settings.undo.migration_required": "Operator backup and offline store migration required. Observation is blocked.",
+  "settings.undo.uncertain": "No observation yet; execution remains uncertain.",
+  "settings.undo.desired_state_observed": "Desired current state observed; execution is unproven.",
+  "settings.undo.different_state_observed": "Current state differs from desired state; human review required.",
+  "settings.undo.scope_unverified": "Current account/budget scope could not be verified.",
+  "settings.undo.read_failed": "Read failed or timed out; outcome remains uncertain.",
+
   // Proposed wording pending BA review.
   "settings.meta.savedUntested": "Meta configuration saved. Connection is unverified; run Test connection.",
   "settings.meta.savedRestartConflict": "Meta configuration saved; connection is unverified. Valid saved Meta credentials take precedence after restart when the settings file and encryption key remain available.",

@@ -127,3 +127,8 @@ export function budgetRuleViolation(current: number, next: number, target: strin
   }
   return null
 }
+
+/** Inspection only: expiry/use never confer new apply authority. */
+export function getProposalForInspection(id: string): Proposal | null {
+  return read().find(p => p.id === id) ?? null
+}

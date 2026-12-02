@@ -1,5 +1,22 @@
 // Khu "settings" — bản gốc tiếng Việt. Khoá dạng "settings.tên". Giữ NGUYÊN câu tiếng Việt đang hiển thị.
 export const settings = {
+  // Proposed S1 observation wording — pending BA review.
+  "settings.undo.title": "Quan sát sau hoàn tác ngân sách Google",
+  "settings.undo.description": "Chỉ quan sát trạng thái hiện tại. Không chứng minh ai đã thực thi; không gửi lại, mở khóa hoặc đổi hạn mức.",
+  "settings.undo.proposal": "ID đề xuất chính xác",
+  "settings.undo.inspect": "Kiểm tra hồ sơ",
+  "settings.undo.observe": "Đọc trạng thái một lần",
+  "settings.undo.empty": "Nhập ID đề xuất để kiểm tra.",
+  "settings.undo.loading": "Đang kiểm tra…",
+  "settings.undo.forbidden": "Không có quyền hoặc phiên đã hết hạn.",
+  "settings.undo.error": "Không thể kiểm tra. Tải lại hồ sơ trước khi thử quan sát.",
+  "settings.undo.migration_required": "Cần người vận hành sao lưu và nâng cấp kho ngoại tuyến. Chưa thể quan sát.",
+  "settings.undo.uncertain": "Chưa có quan sát; kết quả thực thi vẫn chưa xác định.",
+  "settings.undo.desired_state_observed": "Đã thấy trạng thái mong muốn hiện tại; chưa chứng minh thực thi.",
+  "settings.undo.different_state_observed": "Trạng thái hiện tại khác mong muốn; cần người kiểm tra.",
+  "settings.undo.scope_unverified": "Chưa xác minh được phạm vi tài khoản/ngân sách hiện tại.",
+  "settings.undo.read_failed": "Đọc lỗi hoặc quá hạn; kết quả vẫn chưa xác định.",
+
   // [ĐỀ XUẤT — chờ duyệt] Meta saved configuration is not auth evidence.
   "settings.meta.savedUntested": "Đã lưu cấu hình Meta. Chưa xác minh kết nối; hãy bấm Kiểm tra kết nối.",
   "settings.meta.savedRestartConflict": "Đã lưu cấu hình Meta, chưa xác minh kết nối. Cấu hình Meta đã lưu hợp lệ được ưu tiên sau khi khởi động lại khi tệp cài đặt và khóa mã hóa vẫn khả dụng.",
