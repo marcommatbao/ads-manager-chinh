@@ -45,11 +45,11 @@ function safeEqual(a: string, b: string): boolean {
   return x.length === y.length && timingSafeEqual(x, y);
 }
 
-export function checkCronAuth(request: NextRequest, module: string): CronAuthCheck {
+export function checkCronAuth(request: NextRequest, module: string, options: { requireConfiguredSecret?: boolean } = {}): CronAuthCheck {
   const cronSecret = process.env.CRON_SECRET;
 
   if (!cronSecret) {
-    if (isProd) {
+    if (isProd || options.requireConfiguredSecret) {
       return denied(module, "CRON_SECRET not set — rejecting all requests in production");
     }
     log.warn(module, "CRON_SECRET not set — endpoint is unprotected (dev mode only)");
@@ -57,7 +57,7 @@ export function checkCronAuth(request: NextRequest, module: string): CronAuthChe
   }
 
   // Audit 30/09: giá trị mẫu công khai (.env.example) = không có khoá → production từ chối tất cả.
-  if (isProd && isPlaceholderSecret(cronSecret)) {
+  if ((isProd || options.requireConfiguredSecret) && isPlaceholderSecret(cronSecret)) {
     return denied(module, "CRON_SECRET is a public placeholder — rejecting all requests in production");
   }
 

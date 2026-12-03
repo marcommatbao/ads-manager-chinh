@@ -15,11 +15,11 @@ if (confirmation !== "--offline-writers-stopped" || !filePath || !backupPath ||
   const temporary = await fs.mkdtemp(join(tmpdir(), "bounded-shadow-migration-"));
   try {
     const require = createRequire(import.meta.url);
-    for (const name of ["bounded-policy", "bounded-policy-store"]) {
+    for (const name of ["locked-journal", "bounded-policy", "bounded-policy-store"]) {
       const source = await fs.readFile(new URL(`../lib/automation/${name}.ts`, import.meta.url), "utf8");
       const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
         .replaceAll('require("zod")', `require(${JSON.stringify(require.resolve("zod"))})`);
-      await fs.writeFile(join(temporary, `${name}.cjs`), compiled.replace('require("./bounded-policy")', 'require("./bounded-policy.cjs")'), { mode: 0o600 });
+      await fs.writeFile(join(temporary, `${name}.cjs`), compiled.replace('require("./bounded-policy")', 'require("./bounded-policy.cjs")').replace('require("./locked-journal")', 'require("./locked-journal.cjs")'), { mode: 0o600 });
     }
     const { createBoundedPolicyDraftRepository } = require(join(temporary, "bounded-policy-store.cjs"));
     const repository = createBoundedPolicyDraftRepository({ filePath,

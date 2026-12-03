@@ -47,6 +47,15 @@ export interface JobDescriptor {
 
 export const JOB_REGISTRY: JobDescriptor[] = [
   {
+    id: "scheduled_shadow", defaultEnabled: false,
+    displayName: "Scheduled shadow — chỉ đọc, không thực thi",
+    description: "Poll mỗi phút; cadence và targets do Admin versioned config, mặc định tắt. Không catch-up hoặc ghi Ads.",
+    cronExpr: "* * * * *", intervalLabel: "Poll mỗi phút; lịch đọc theo cấu hình Admin",
+    riskLevel: "medium", endpoint: "/api/cron/scheduled-shadow", httpMethod: "GET",
+    requiredEnv: ["CRON_SECRET"], manualTriggerAllowed: false, maxDurationSec: 60,
+    schedulingStatus: "auto",
+  },
+  {
     id: "quality_checkpoint", defaultEnabled: false,
     displayName: "Quan sát sức khoẻ nguồn — mốc ngày 3/7",
     description: "Chỉ đánh giá ảnh sức khoẻ Google đã lưu; không gọi nguồn, không gửi thông báo, không đóng việc",

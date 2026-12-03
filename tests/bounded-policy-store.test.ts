@@ -34,7 +34,7 @@ afterEach(async () => { vi.restoreAllMocks(); await fs.rm(dir, { recursive: true
 // Node processes, without Vitest's module cache or in-process lock state.
 async function nativeWorkers(actions: string[], expectedRevision = 0, wait = 1000) {
   const require = createRequire(import.meta.url);
-  for (const name of ["bounded-policy", "bounded-policy-store"]) {
+  for (const name of ["locked-journal", "bounded-policy", "bounded-policy-store"]) {
     const source = await fs.readFile(new URL(`../lib/automation/${name}.ts`, import.meta.url), "utf8");
     const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
       .replaceAll('require("zod")', `require(${JSON.stringify(require.resolve("zod"))})`);
