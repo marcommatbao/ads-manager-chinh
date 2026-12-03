@@ -3,6 +3,8 @@ import type { settings as vi } from "../vi/settings"
 
 export const settings: Translation<typeof vi> = {
   // Scheduled shadow wording proposal — pending BA review.
+  "settings.shadow.notProvisioned": "Scheduled ledger is not provisioned. Initialize only after verified first use on the correct durable volume; this does not read or change Ads.",
+  "settings.shadow.storageMissing": "The ledger or initialization marker is missing. Do not reinitialize; an operator must inspect and restore the correct pair.",
   "settings.shadow.title": "Scheduled read-only shadow · advanced Admin",
   "settings.shadow.description": "Human Super Admin session required. Initialize, inspect and save configuration without provider reads. No automatic request on opening this panel.",
   "settings.shadow.execution": "executionAllowed: false · No execution permission.",

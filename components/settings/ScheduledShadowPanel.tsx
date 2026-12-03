@@ -18,6 +18,7 @@ export default function ScheduledShadowPanel() {
   const t = useT();
   const [confirmed, setConfirmed] = useState(false);
   const [ready, setReady] = useState(false);
+  const [recoveryRequired, setRecoveryRequired] = useState(false);
   const [record, setRecord] = useState<ConfigRecord | null>(null);
   const [inspection, setInspection] = useState<Inspection | null>(null);
   const [editor, setEditor] = useState(emptyConfig);
@@ -48,6 +49,12 @@ export default function ScheduledShadowPanel() {
           : response.status === 409 ? "settings.shadow.conflict" : "settings.shadow.error"));
         return;
       }
+      if (body.readiness) {
+        setReady(false); setRecord(null); setInspection(null);
+        setRecoveryRequired(body.readiness !== "not_provisioned");
+        setNotice(t(body.readiness === "not_provisioned" ? "settings.shadow.notProvisioned" : "settings.shadow.storageMissing"));
+        return;
+      }
       setReady(true);
       if (operation === "initialize") {
         setConfirmed(false); setRecord(null); setInspection(null); setEditor(emptyConfig);
@@ -71,7 +78,7 @@ export default function ScheduledShadowPanel() {
     <p className="text-sm">{t("settings.shadow.jobGate")}</p>
     <div className="flex flex-wrap gap-2">
       <Button className={buttonClass} disabled={busy} onClick={() => request("inspect")}>{t("settings.shadow.inspect")}</Button>
-      <Button className={buttonClass} variant="outline" disabled={busy || !confirmed || ready} onClick={() => request("initialize")}>{t("settings.shadow.initialize")}</Button>
+      <Button className={buttonClass} variant="outline" disabled={busy || !confirmed || ready || recoveryRequired} onClick={() => request("initialize")}>{t("settings.shadow.initialize")}</Button>
     </div>
     <label className="flex items-start gap-2 text-sm"><input className="mt-1 shrink-0" type="checkbox" checked={confirmed} disabled={busy || ready} onChange={e => setConfirmed(e.target.checked)} />{t("settings.shadow.firstUse")}</label>
     <p className="text-xs text-muted-foreground">{t("settings.shadow.separateStores")}</p>

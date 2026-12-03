@@ -30,6 +30,17 @@ beforeEach(async () => {
   service = make(); await service.admin({ operation: "initialize", confirmation: "FIRST_USE_PERSISTENT_VOLUME" });
 });
 afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); await fs.rm(dir, { recursive: true, force: true }); });
+it("distinguishes first use from lost ledger or marker without creating storage", async () => {
+  await fs.unlink(filePath); await fs.unlink(`${filePath}.initialized`);
+  expect(await service.admin({ operation: "inspect" })).toMatchObject({ readiness: "not_provisioned", executionAllowed: false });
+  await expect(fs.stat(filePath)).rejects.toMatchObject({ code: "ENOENT" });
+  await fs.writeFile(`${filePath}.initialized`, "existing-marker");
+  expect(await service.admin({ operation: "inspect" })).toMatchObject({ readiness: "ledger_missing" });
+  await expect(service.admin({ operation: "initialize", confirmation: "FIRST_USE_PERSISTENT_VOLUME" })).rejects.toThrow();
+  await fs.unlink(`${filePath}.initialized`); await fs.writeFile(filePath, "preserve-unmarked-file");
+  expect(await service.admin({ operation: "inspect" })).toMatchObject({ readiness: "marker_missing" });
+  expect(read).not.toHaveBeenCalled();
+});
 it("defaults disabled without enrollment; job and config switches independently stop reads", async () => {
   await service.run(); expect(read).not.toHaveBeenCalled();
   await configure(); enabled = false; await service.run(); expect(read).not.toHaveBeenCalled();

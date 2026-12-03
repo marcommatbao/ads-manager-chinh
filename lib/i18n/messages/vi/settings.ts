@@ -1,6 +1,8 @@
 // Khu "settings" — bản gốc tiếng Việt. Khoá dạng "settings.tên". Giữ NGUYÊN câu tiếng Việt đang hiển thị.
 export const settings = {
   // Scheduled shadow wording proposal — pending BA review.
+  "settings.shadow.notProvisioned": "Sổ theo lịch chưa được khởi tạo. Chỉ khởi tạo nếu đã xác minh lần đầu trên đúng volume bền vững; thao tác không đọc hoặc thay đổi Ads.",
+  "settings.shadow.storageMissing": "Sổ hoặc dấu khởi tạo bị thiếu. Không khởi tạo lại; cần người vận hành kiểm tra và khôi phục cặp tệp đúng.",
   "settings.shadow.title": "Shadow chỉ đọc theo lịch · Quản trị nâng cao",
   "settings.shadow.description": "Cần phiên đăng nhập Super Admin. Khởi tạo, kiểm tra và lưu cấu hình không đọc nhà cung cấp. Mở bảng này không tự gửi yêu cầu.",
   "settings.shadow.execution": "executionAllowed: false · Không cấp quyền thực thi.",

@@ -87,6 +87,17 @@ export function createScheduledShadow(deps: {
       await journal.persist({ schemaVersion: 1, configs: [], claims: [], lastTickAtMs: null }, async () => { await deps.authorizeAdmin([], actor); }, true);
       return { initialized: true, executionAllowed: false };
     });
+    if (cmd.operation === "inspect") {
+      // Absence is not corruption. Inspect both paths under the same writer lock;
+      // never initialize or recreate storage as part of a read.
+      const readiness = await journal.withLock(async () => {
+        const file = await journal.safeTarget(deps.filePath, true);
+        const marker = await journal.safeTarget(`${deps.filePath}.initialized`, true);
+        await deps.authorizeAdmin([], actor);
+        return !file && !marker ? "not_provisioned" : !file ? "ledger_missing" : !marker ? "marker_missing" : "present";
+      });
+      if (readiness !== "present") return { readiness, executionAllowed: false };
+    }
     if (cmd.operation === "configure" && cmd.config.enabled) {
       // No automatic enrollment: every explicit target must bind an active exact shadow draft.
       for (const t of cmd.config.targets) await drafts.withScheduledPolicy(t, async () => { await deps.authorizeAdmin([t.companyId], actor); });
