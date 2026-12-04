@@ -1,3 +1,4 @@
+import { guardGoogleBudgetCustomer } from "./google/budget-writer-boundary";
 // ============================================================
 // Google Ads API Client — AdsCommand (Multi-Account)
 // ============================================================
@@ -254,11 +255,11 @@ class GoogleAdsClient {
         });
       }
       const loginCustomerId = process.env.GOOGLE_ADS_LOGIN_CUSTOMER_ID || customerId;
-      _customers.set(customerId, _apiInstance.Customer({
+      _customers.set(customerId, guardGoogleBudgetCustomer(_apiInstance.Customer({
         customer_id:        customerId,
         refresh_token:      refreshToken,
         login_customer_id:  loginCustomerId,
-      }));
+      }), customerId));
     }
     return _customers.get(customerId);
   }

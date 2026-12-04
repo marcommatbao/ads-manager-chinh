@@ -1,3 +1,4 @@
+import { guardGoogleBudgetCustomer } from "@/lib/google/budget-writer-boundary";
 import { effectiveGoogleEnv } from "@/lib/settings/google-credentials";
 import { GoogleAdsApi, Customer } from "google-ads-api"
 import { companyDef, companyIds } from "@/lib/companies/registry"
@@ -49,7 +50,7 @@ export function gatewayGoogleCustomer(customerId: string, loginCustomerId?: stri
   const key = `${conn?.connectionId ?? "none"}:${id}:${loginCustomerId ?? ""}`
   let c = gatewayCustomers.get(key)
   if (!c) {
-    c = new GatewayCustomer({ customerId: id, loginCustomerId, cacheKey: conn?.connectionId ?? "none" }, () => getGatewayToken("google"))
+    c = guardGoogleBudgetCustomer(new GatewayCustomer({ customerId: id, loginCustomerId, cacheKey: conn?.connectionId ?? "none" }, () => getGatewayToken("google")), id)
     gatewayCustomers.set(key, c)
   }
   return c
@@ -66,11 +67,11 @@ export function getGoogleAdsCustomer(company: string, expectedAccountId?: string
     const id = customerId
     return gatewayGoogleCustomer(id, id ? loginCustomerIdFor(id) : undefined)
   }
-  return getClient().Customer({
+  return guardGoogleBudgetCustomer(getClient().Customer({
     customer_id:      customerId,
     refresh_token:    effectiveGoogleEnv().GOOGLE_ADS_REFRESH_TOKEN!,
     login_customer_id: effectiveGoogleEnv().GOOGLE_ADS_LOGIN_CUSTOMER_ID,
-  })
+  }), customerId)
 }
 
 // Helper: Format Customer ID (loại bỏ dấu gạch)
