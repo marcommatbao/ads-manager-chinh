@@ -104,6 +104,15 @@ CREATE TRIGGER retain_human_intent BEFORE DELETE ON human_intents BEGIN SELECT R
 CREATE TRIGGER immutable_human_event BEFORE UPDATE ON human_events BEGIN SELECT RAISE(ABORT,'immutable'); END;
 CREATE TRIGGER retain_human_event BEFORE DELETE ON human_events BEGIN SELECT RAISE(ABORT,'immutable'); END;
 `;
+/** Additive offline enrollment only; controls alone never enroll an account. */
+export const ENROLLMENT_SCHEMA = `
+CREATE TABLE enrollment_domain (singleton INTEGER PRIMARY KEY CHECK(singleton=1), identity TEXT NOT NULL) STRICT;
+CREATE TABLE google_budget_enrollments (account_id TEXT PRIMARY KEY CHECK(length(account_id) BETWEEN 1 AND 20 AND account_id NOT GLOB '*[^0-9]*' AND substr(account_id,1,1)!='0'), company TEXT NOT NULL REFERENCES execution_controls(company), operator TEXT NOT NULL CHECK(length(operator)>0), enrolled_at INTEGER NOT NULL CHECK(enrolled_at>=0)) STRICT;
+CREATE TRIGGER immutable_enrollment BEFORE UPDATE ON google_budget_enrollments BEGIN SELECT RAISE(ABORT,'immutable'); END;
+CREATE TRIGGER retain_enrollment BEFORE DELETE ON google_budget_enrollments BEGIN SELECT RAISE(ABORT,'immutable'); END;
+CREATE TRIGGER immutable_enrollment_domain BEFORE UPDATE ON enrollment_domain BEGIN SELECT RAISE(ABORT,'immutable'); END;
+CREATE TRIGGER retain_enrollment_domain BEFORE DELETE ON enrollment_domain BEGIN SELECT RAISE(ABORT,'immutable'); END;
+`;
 /** Explicit offline first setup only; caller must choose an absent path. */
 export function initializeCoordinatorOffline(databasePath: string): void {
   if (!path.isAbsolute(databasePath) || existsSync(databasePath)) throw unavailable();
@@ -134,7 +143,7 @@ export class ExecutionCoordinator {
         if (Object.values(this.db.prepare("PRAGMA quick_check").get() ?? {})[0] !== "ok") throw unavailable();
         throw new Error("EXECUTION_COORDINATOR_MIGRATION_REQUIRED");
       }
-      if (!schemaMatches(this.db, V1_SCHEMA + V2_ADDITIONS + HUMAN_SCHEMA) || this.db.prepare("SELECT version FROM admission_version").get()?.version !== 2) throw unavailable();
+      if (!(schemaMatches(this.db, V1_SCHEMA + V2_ADDITIONS + HUMAN_SCHEMA) || schemaMatches(this.db, V1_SCHEMA + V2_ADDITIONS + HUMAN_SCHEMA + ENROLLMENT_SCHEMA)) || this.db.prepare("SELECT version FROM admission_version").get()?.version !== 2) throw unavailable();
       const check = this.db.prepare("PRAGMA quick_check").get();
       if (!check || Object.values(check)[0] !== "ok") throw unavailable();
     } catch (error) {

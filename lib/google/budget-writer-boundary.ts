@@ -1,3 +1,4 @@
+import { runtimeBudgetEnrollment } from "../automation/budget-enrollment";
 import type { Customer } from "google-ads-api";
 
 /** Trusted server predicate only. Throw on missing/corrupt enrolled authority.
@@ -5,9 +6,7 @@ import type { Customer } from "google-ads-api";
  */
 export type BudgetEnrollment = (normalizedAccountId: string) => boolean;
 
-// Prerequisite deliberately unsatisfied: canonical coordinator has no durable
-// account enrollment/lost-ledger marker yet. No env/request/config opt-in.
-const runtimeEnrollment: BudgetEnrollment = () => false;
+const runtimeEnrollment: BudgetEnrollment = runtimeBudgetEnrollment;
 const object = (x: unknown): Record<string, unknown> =>
   x !== null && typeof x === "object" ? x as Record<string, unknown> : {};
 const normalize = (x: string) => typeof x === "string" ? x.replace(/-/g, "") : "";
@@ -40,8 +39,8 @@ function protectedResources(value: unknown): unknown[] {
   return out;
 }
 
-/** No request-facing bypass. Default runtime remains disabled pending durable
- * enrollment. Predicate injection is for trusted server composition/offline tests;
+/** No request-facing bypass. Runtime checks durable enrollment on amount writes.
+ * Predicate injection is for trusted server composition/offline tests;
  * production factories expose no predicate argument. No store opened on reads.
  */
 export function guardGoogleBudgetCustomer<T extends Customer>(customer: T, accountId: string,
