@@ -420,3 +420,128 @@ it("an outcome without submission evidence still denies later submit rather than
     expect(() => c.admitSubmission(r)).toThrow("EXECUTION_ALREADY_SUBMITTED");
   } finally { c.close(); }
 });
+
+// Reconciliation is opt-in; fixtures never touch a runtime ledger/provider.
+async function reconciliationFixture() {
+  const { migrateCoordinatorReconciliationOffline } = await import("../lib/automation/execution-coordinator-migration");
+  const f = fixture();
+  const bytes = readFileSync(f.db);
+  const migration = migrateCoordinatorReconciliationOffline(f.db);
+  expect(readFileSync(f.db)).toEqual(bytes);
+  expect(readFileSync(migration.backupPath)).toEqual(bytes);
+  return { ...f, db: migration.candidatePath, source: f.db, migration };
+}
+function evidence(dbPath: string, approvalId = "a") {
+  const db = new DatabaseSync(dbPath);
+  try {
+    const row = db.prepare(`SELECT c.identity,a.decision_id,a.approver_id,b.epoch,f.* FROM execution_claims c
+      JOIN decision_authorizations a USING(approval_id) JOIN authorization_bindings b USING(approval_id)
+      JOIN resource_fences f USING(approval_id) WHERE c.approval_id=?`).get(approvalId)!;
+    return { evidenceId: "proof-"+approvalId, approvalId, claimIdentity: String(row.identity), decisionId: String(row.decision_id), approverId: String(row.approver_id), company:String(row.company), provider:row.provider as "google", accountId:String(row.account_id), resource:row.resource as string | null, epoch:Number(row.epoch), evidenceType:"executorQuiescence" as const, evidenceReference:"synthetic-test-boundary" };
+  } finally { db.close(); }
+}
+it("never-submitted cancellation retains immutable history/quota and permits only fresh authority after cooldown", async () => {
+  const f = await reconciliationFixture(), c = coordinator(f.db), r=request({limits:{...request().limits,cooldownHours:0}});
+  registeredFixtureClaim(c,r);
+  const e=evidence(f.db);
+  // Synthetic test verifier only. No production implementation is supplied.
+  expect(c.reconcile(e,true,b => ({...b}))).toBe("recorded");
+  expect(c.reconcile(e,true)).toBe("already_recorded");
+  expect(()=>c.reconcile({...e,evidenceReference:"changed"},true,b=>({...b}))).toThrow("RECONCILIATION_CONFLICT");
+  expect(()=>c.admitSubmission(r)).toThrow("EXECUTION_REVOKED");
+  expect(()=>c.reserveAndClaim(r)).toThrow("EXECUTION_REVOKED");
+  expect(()=>c.registerAuthorization({...r,approvalId:"new-same-decision"},"trusted-approver")).toThrow("AUTHORITY_IDENTITY_CONFLICT");
+  const fresh={...r,approvalId:"b",decisionId:"b-decision",sourceScope:"b-source"};
+  expect(registeredFixtureClaim(c,fresh).status).toBe("claimed");
+  const db=new DatabaseSync(f.db);
+  expect(db.prepare("SELECT count(*) n FROM execution_claims").get()?.n).toBe(2);
+  expect(db.prepare("SELECT sum(delta_minor) n FROM execution_budget_reservations").get()?.n).toBe(20);
+  expect(db.prepare("SELECT count(*) n FROM resource_fences").get()?.n).toBe(2);
+  expect(()=>db.exec("DELETE FROM execution_reconciliations")).toThrow("immutable");
+  expect(()=>db.exec("UPDATE execution_reconciliations SET evidence_reference='tampered'")).toThrow("immutable");
+  db.close(); c.close();
+  const restarted=coordinator(f.db); expect(()=>restarted.admitSubmission(r)).toThrow("EXECUTION_REVOKED"); restarted.close();
+});
+it.each(["submitted","unknown","timeout","provider_confirmed"] as const)("%s cannot release even with an attestation, equal-value observation or restart",async kind=>{
+  const f=await reconciliationFixture(), c=coordinator(f.db),r=request(); registeredFixtureClaim(c,r); c.admitSubmission(r);
+  if(kind!=="submitted") c.recordOutcome({eventId:"old",approvalId:r.approvalId,kind, ...(kind==="provider_confirmed"?{providerReceiptId:"unverified-existing-bookkeeping"}:{})});
+  const e=evidence(f.db); c.close(); const next=coordinator(f.db);
+  expect(()=>next.reconcile(e,true,b=>({...b}))).toThrow("RECONCILIATION_REJECTED");
+  expect(next.reconcile({...e,evidenceType:"providerReceiptObservation",evidenceReference:"budget-equals-proposed"})).toBe("recorded");
+  expect(()=>next.reconcile({...e,evidenceId:"receipt-release",evidenceType:"providerReceiptObservation"},true,b=>({...b}))).toThrow("RECONCILIATION_REJECTED");
+  expect(()=>registeredFixtureClaim(next,{...r,approvalId:"b",decisionId:"b",sourceScope:"b",campaignId:"other"})).toThrow("RESOURCE_EXECUTION_LOCKED");next.close();
+});
+it("rejects wrong binding, owner/verified flags, stale epoch, and missing verifier",async()=>{
+  const f=await reconciliationFixture(),c=coordinator(f.db),r=request();registeredFixtureClaim(c,r);const e=evidence(f.db);
+  for(const change of [{resource:"customers/1/campaignBudgets/2"},{approvalId:"other"},{approverId:"other"},{decisionId:"other"},{accountId:"other"},{epoch:1}])
+    expect(()=>c.reconcile({...e,...change},true,b=>({...b}))).toThrow("RECONCILIATION_REJECTED");
+  expect(()=>c.reconcile(e,true)).toThrow("RECONCILIATION_REJECTED");
+  expect(()=>c.reconcile(e,true,()=>({verified:true,owner:"executor"}) as never)).toThrow("RECONCILIATION_REJECTED");
+  expect(()=>c.reconcile(e,true,b=>({...b,epoch:b.epoch+1}))).toThrow("RECONCILIATION_REJECTED");
+  c.setExecutionControl(r.company,0,false);
+  expect(()=>c.reconcile(e,true,b=>({...b}))).toThrow("RECONCILIATION_REJECTED");c.close();
+});
+it("released cancellation still charges daily attempts, delta and cooldown",async()=>{
+  for(const mode of ["attempts","delta","cooldown"]){
+    const f=await reconciliationFixture(),c=coordinator(f.db),r=request({limits:{...request().limits,cooldownHours:mode==="cooldown"?24:0,maxMutationsPerDay:mode==="attempts"?1:5,maxMutationsPerRun:1,maxAbsoluteBudgetDeltaPerDayMinor:mode==="delta"?10:100,maxAbsoluteBudgetDeltaPerRunMinor:10}});
+    registeredFixtureClaim(c,r);c.reconcile(evidence(f.db),true,b=>({...b}));
+    expect(()=>registeredFixtureClaim(c,{...r,approvalId:"fresh",decisionId:"fresh",sourceScope:"fresh",runId:"fresh"})).toThrow(mode==="attempts"?"DAILY_MUTATION_LIMIT":mode==="delta"?"DAILY_BUDGET_DELTA_LIMIT":"CAMPAIGN_EXECUTION_LOCKED");c.close();
+  }
+});
+it("legacy null account quarantine cannot be released or bypassed by a narrow observation",async()=>{
+  const f=fixture(false);const old=new DatabaseSync(f.db);old.exec(V1_SCHEMA);old.exec("INSERT INTO execution_claims VALUES ('legacy','opaque','MBC','google','account','other','old','2000-01-01',1)");old.close();
+  const migrated=migrateCoordinatorV1Offline(f.db);
+  const {migrateCoordinatorReconciliationOffline}=await import("../lib/automation/execution-coordinator-migration");
+  const candidate=migrateCoordinatorReconciliationOffline(migrated.candidatePath); const c=coordinator(candidate.candidatePath);
+  const fake={evidenceId:"legacy",approvalId:"legacy",claimIdentity:"opaque",decisionId:"x",approverId:"x",company:"MBC",provider:"google" as const,accountId:"account",resource:null,epoch:0,evidenceType:"executorQuiescence" as const,evidenceReference:"x"};
+  expect(()=>c.reconcile(fake,true,b=>({...b}))).toThrow("RECONCILIATION_REJECTED");
+  expect(()=>registeredFixtureClaim(c,request())).toThrow("RESOURCE_EXECUTION_LOCKED");c.close();
+});
+it("real OS processes serialize release versus admission: exactly one wins",async()=>{
+  for(let i=0;i<4;i++){
+    const f=await reconciliationFixture(),c=coordinator(f.db),r=request();registeredFixtureClaim(c,r);const e=evidence(f.db);c.close();
+    const launch=(operation:string)=>{
+      const p=spawn(process.execPath,["--input-type=module","-e",`import {ExecutionCoordinator} from ${JSON.stringify(f.module)}; const c=new ExecutionCoordinator(${JSON.stringify(f.db)}); console.log('ready');process.stdin.once('data',()=>{try{${operation};console.log('won')}catch(e){console.log(e.message)}finally{c.close();process.stdin.destroy()}});`],{stdio:["pipe","pipe","pipe"]});
+      let output="";let ready!:()=>void;const waiting=new Promise<void>(resolve=>ready=resolve);
+      p.stdout.on("data",b=>{output+=b;if(output.includes("ready"))ready()});
+      const done=new Promise<string>((resolve,reject)=>{p.on("error",reject);p.on("exit",code=>code===0?resolve(output.replace("ready","").trim()):reject(Error("child failed")))});
+      return {p,waiting,done};
+    };
+    const a=launch(`c.admitSubmission(${JSON.stringify(r)})`),b=launch(`c.reconcile(${JSON.stringify(e)},true,b=>({...b}))`);
+    await Promise.all([a.waiting,b.waiting]);a.p.stdin.write("go");b.p.stdin.write("go");
+    const results=await Promise.all([a.done,b.done]);expect(results.filter(x=>x==="won")).toHaveLength(1);
+    expect(results).toContain(results[0]==="won"?"RECONCILIATION_REJECTED":"EXECUTION_REVOKED");
+    const db=new DatabaseSync(f.db);const submitted=Number(db.prepare("SELECT count(*) n FROM execution_submissions").get()?.n);const released=Number(db.prepare("SELECT count(*) n FROM execution_reconciliations WHERE disposition='released_never_submitted'").get()?.n);expect(submitted+released).toBe(1);db.close();
+  }
+});
+it("enrolled reconciliation candidate preserves every old row and exact schema guard",async()=>{
+  const {prepareBudgetEnrollmentOffline,runtimeBudgetEnrollment}=await import("../lib/automation/budget-enrollment");
+  const {migrateCoordinatorReconciliationOffline}=await import("../lib/automation/execution-coordinator-migration");
+  const {mkdirSync,renameSync}=await import("node:fs");
+  const dir=mkdtempSync(path.join(os.tmpdir(),"enrolled-reconcile-"));dirs.push(dir);mkdirSync(path.join(dir,"data"));mkdirSync(path.join(dir,"operations"));
+  const enrolled=prepareBudgetEnrollmentOffline(dir,[{accountId:"123",company:"MBC"}],"test");const dbPath=path.join(dir,"data/automation-execution.sqlite");
+  renameSync(enrolled.candidatePath,dbPath);renameSync(enrolled.markerCandidatePath,path.join(dir,"operations/google-budget-domain.marker"));
+  const c=coordinator(dbPath),r=request({accountId:"123"});c.setExecutionControl("MBC",0,true);r.authorityEpoch=1;registeredFixtureClaim(c,r);c.close();
+  const before=readFileSync(dbPath);const m=migrateCoordinatorReconciliationOffline(dbPath);expect(readFileSync(dbPath)).toEqual(before);expect(readFileSync(m.backupPath)).toEqual(before);
+  const original=new DatabaseSync(dbPath),candidate=new DatabaseSync(m.candidatePath);
+  for(const {name} of original.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*'").all())expect(candidate.prepare(`SELECT * FROM "${name}" ORDER BY rowid`).all()).toEqual(original.prepare(`SELECT * FROM "${name}" ORDER BY rowid`).all());
+  candidate.close();original.close();renameSync(m.candidatePath,dbPath);vi.spyOn(process,"cwd").mockReturnValue(dir);expect(runtimeBudgetEnrollment("123")).toBe(true);expect(runtimeBudgetEnrollment("456")).toBe(false);
+  const bad=new DatabaseSync(dbPath);bad.exec("CREATE TABLE arbitrary (id TEXT)");bad.close();expect(()=>runtimeBudgetEnrollment("123")).toThrow("GOOGLE_BUDGET_ENROLLMENT_MIGRATION_REQUIRED");expect(()=>coordinator(dbPath)).toThrow("EXECUTION_COORDINATOR_UNAVAILABLE");expect(()=>migrateCoordinatorReconciliationOffline(dbPath)).toThrow("COORDINATOR_SCHEMA_UNVERIFIED");
+});
+it("releasing one claim leaves other unresolved resource and account quarantine fences effective",async()=>{
+  for(const resource of [null,"customers/1/campaignBudgets/1"]){
+    const f=await reconciliationFixture(),c=coordinator(f.db),r=request({limits:{...request().limits,cooldownHours:0}});registeredFixtureClaim(c,r);
+    const db=new DatabaseSync(f.db);
+    db.prepare("INSERT INTO execution_claims VALUES ('competitor','legacy','MBC','google','account','other','old','2000-01-01',1)").run();
+    db.prepare("INSERT INTO resource_fences VALUES ('competitor','MBC','google','account',?)").run(resource);db.close();
+    c.reconcile(evidence(f.db),true,b=>({...b}));
+    expect(()=>registeredFixtureClaim(c,{...r,approvalId:"fresh",decisionId:"fresh",sourceScope:"fresh"})).toThrow("RESOURCE_EXECUTION_LOCKED");
+    // The quarantine does not spill into a separate account.
+    expect(registeredFixtureClaim(c,{...r,approvalId:"separate",decisionId:"separate",sourceScope:"separate",accountId:"separate",campaignId:"separate",budgetResource:"customers/2/campaignBudgets/1"}).status).toBe("claimed");c.close();
+  }
+});
+it("a nested admission inside verifier cannot produce a released admitted claim",async()=>{
+  const f=await reconciliationFixture(),c=coordinator(f.db),r=request();registeredFixtureClaim(c,r);
+  expect(()=>c.reconcile(evidence(f.db),true,b=>{c.admitSubmission(r);return {...b}})).toThrow("RECONCILIATION_REJECTED");
+  const db=new DatabaseSync(f.db);expect(db.prepare("SELECT count(*) n FROM execution_submissions").get()?.n).toBe(0);expect(db.prepare("SELECT count(*) n FROM execution_reconciliations").get()?.n).toBe(0);db.close();c.close();
+});

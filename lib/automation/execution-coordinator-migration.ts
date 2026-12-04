@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { constants, copyFileSync, existsSync, unlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { schemaMatches, V1_SCHEMA, V2_ADDITIONS, HUMAN_SCHEMA } from "./execution-coordinator";
+import { schemaMatches, V1_SCHEMA, V2_ADDITIONS, HUMAN_SCHEMA, ENROLLMENT_SCHEMA, RECONCILIATION_SCHEMA } from "./execution-coordinator";
 
 function contents(db: DatabaseSync): string {
   const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*' ORDER BY name").all();
@@ -90,5 +90,40 @@ export function migrateCoordinatorHumanOffline(sourcePath: string): { backupPath
     if (!schemaMatches(candidate, V1_SCHEMA + V2_ADDITIONS + HUMAN_SCHEMA)) throw new Error("COORDINATOR_SCHEMA_UNVERIFIED");
     candidate.exec("COMMIT");
     return { backupPath, candidatePath };
+  } finally { candidate?.close(); source.close(); }
+}
+
+/** OFFLINE opt-in only. All writers stopped; no publication or runtime migration.
+ * Exact old human/enrolled schemas only; unique backup and candidate retained. */
+export function migrateCoordinatorReconciliationOffline(sourcePath: string): { backupPath: string; candidatePath: string } {
+  if (!path.isAbsolute(sourcePath) || !existsSync(sourcePath) || ["-wal", "-shm", "-journal"].some(s => existsSync(sourcePath+s))) throw new Error("COORDINATOR_OFFLINE_MIGRATION_REQUIRED");
+  const backupPath = `${sourcePath}.reconciliation-backup-${randomUUID()}`;
+  const candidatePath = `${sourcePath}.reconciliation-candidate-${randomUUID()}`;
+  const source = new DatabaseSync(sourcePath, { readOnly:true });
+  let candidate: DatabaseSync | undefined;
+  try {
+    source.exec("PRAGMA busy_timeout=1500; BEGIN");
+    const base = V1_SCHEMA + V2_ADDITIONS + HUMAN_SCHEMA;
+    const ddl = schemaMatches(source, base) ? base : schemaMatches(source, base + ENROLLMENT_SCHEMA) ? base + ENROLLMENT_SCHEMA : null;
+    if (!ddl || source.prepare("SELECT version FROM admission_version").get()?.version !== 2 || source.prepare("PRAGMA journal_mode").get()?.journal_mode !== "delete" || Object.values(source.prepare("PRAGMA quick_check").get()!)[0] !== "ok") throw new Error("COORDINATOR_SCHEMA_UNVERIFIED");
+    const original = contents(source);
+    copyFileSync(sourcePath, backupPath, constants.COPYFILE_EXCL);
+    const backup = new DatabaseSync(backupPath, { readOnly:true });
+    try { if (!schemaMatches(backup,ddl) || contents(backup) !== original || Object.values(backup.prepare("PRAGMA quick_check").get()!)[0] !== "ok") throw new Error("COORDINATOR_RESTORE_MISMATCH"); } finally { backup.close(); }
+    copyFileSync(backupPath,candidatePath,constants.COPYFILE_EXCL);
+    candidate = new DatabaseSync(candidatePath);
+    if (contents(candidate) !== original) throw new Error("COORDINATOR_RESTORE_MISMATCH");
+    candidate.exec("PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;" + RECONCILIATION_SCHEMA);
+    // Compare ALL original tables without incorporating newly added tables.
+    for (const {name} of source.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*'").all()) {
+      const read = (db: DatabaseSync) => {
+        const q=db.prepare(`SELECT * FROM "${String(name).replaceAll('"','""')}" ORDER BY rowid`); q.setReadBigInts(true);
+        return JSON.stringify(q.all(),(_k,v)=>typeof v==='bigint'?`${v}n`:v);
+      };
+      if (read(source)!==read(candidate)) throw new Error("COORDINATOR_MIGRATION_HISTORY_MISMATCH");
+    }
+    if (!schemaMatches(candidate,ddl+RECONCILIATION_SCHEMA) || candidate.prepare("PRAGMA foreign_key_check").all().length || Object.values(candidate.prepare("PRAGMA quick_check").get()!)[0] !== "ok") throw new Error("COORDINATOR_SCHEMA_UNVERIFIED");
+    candidate.exec("COMMIT");
+    return {backupPath,candidatePath};
   } finally { candidate?.close(); source.close(); }
 }

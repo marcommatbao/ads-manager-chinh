@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { constants, closeSync, copyFileSync, fstatSync, lstatSync, openSync, readFileSync, readSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { ENROLLMENT_SCHEMA, HUMAN_SCHEMA, V1_SCHEMA, V2_ADDITIONS, initializeCoordinatorOffline, schemaMatches } from "./execution-coordinator";
+import { ENROLLMENT_SCHEMA, HUMAN_SCHEMA, RECONCILIATION_SCHEMA, V1_SCHEMA, V2_ADDITIONS, initializeCoordinatorOffline, schemaMatches } from "./execution-coordinator";
 
 const base = V1_SCHEMA + V2_ADDITIONS + HUMAN_SCHEMA;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\n$/;
@@ -45,8 +45,9 @@ function markerIdentity(marker: string): string {
   return value.trim();
 }
 function verify(db: DatabaseSync, identity: string): void {
-  if (!schemaMatches(db, base + ENROLLMENT_SCHEMA)) throw new Error("GOOGLE_BUDGET_ENROLLMENT_MIGRATION_REQUIRED");
-  if (db.prepare("SELECT version FROM admission_version").get()?.version !== 2 ||
+  if (!(schemaMatches(db, base + ENROLLMENT_SCHEMA) || schemaMatches(db, base + ENROLLMENT_SCHEMA + RECONCILIATION_SCHEMA))) throw new Error("GOOGLE_BUDGET_ENROLLMENT_MIGRATION_REQUIRED");
+  if ((schemaMatches(db, base + ENROLLMENT_SCHEMA + RECONCILIATION_SCHEMA) && db.prepare("SELECT version FROM reconciliation_version").get()?.version !== 1) ||
+    db.prepare("SELECT version FROM admission_version").get()?.version !== 2 ||
     db.prepare("SELECT identity FROM enrollment_domain WHERE singleton=1").get()?.identity !== identity) fail();
 }
 
@@ -108,8 +109,8 @@ export function prepareBudgetEnrollmentOffline(root: string, accounts: { account
       rollbackLedger(database);
       source = new DatabaseSync(database, { readOnly: true });
       source.exec("PRAGMA busy_timeout=1000; BEGIN");
-      const enrolledSchema = schemaMatches(source, base + ENROLLMENT_SCHEMA);
-      if ((!enrolledSchema && !schemaMatches(source, base)) || source.prepare("PRAGMA journal_mode").get()?.journal_mode !== "delete" || Object.values(source.prepare("PRAGMA quick_check").get()!)[0] !== "ok") fail();
+      const enrolledSchema = schemaMatches(source, base + ENROLLMENT_SCHEMA) || schemaMatches(source, base + ENROLLMENT_SCHEMA + RECONCILIATION_SCHEMA);
+      if ((!enrolledSchema && !schemaMatches(source, base) && !schemaMatches(source, base + RECONCILIATION_SCHEMA)) || source.prepare("PRAGMA journal_mode").get()?.journal_mode !== "delete" || Object.values(source.prepare("PRAGMA quick_check").get()!)[0] !== "ok") fail();
       if (enrolledSchema) { if (!hasMarker) fail(); identity = markerIdentity(marker); verify(source, identity); }
       else if (hasMarker) fail();
       const original = snapshot(source);

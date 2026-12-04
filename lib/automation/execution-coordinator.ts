@@ -29,7 +29,7 @@ export interface CoordinationRequest {
 }
 export type CoordinationResult = { status: "claimed" | "already_claimed"; approvalId: string };
 const unavailable = () => new Error("EXECUTION_COORDINATOR_UNAVAILABLE");
-const codes = new Set(["EXECUTION_REVOKED", "EXECUTION_EPOCH_STALE", "EXECUTION_DISABLED", "EXECUTION_ALREADY_SUBMITTED", "RESOURCE_EXECUTION_LOCKED", "MONEY_SCALE_CONFLICT", "AUTHORIZATION_REQUIRED", "AUTHORIZATION_NOT_APPROVED", "AUTHORITY_IDENTITY_CONFLICT", "POLICY_REVISION_STALE", "SOURCE_NOT_CURRENT", "AUTHORIZATION_NOT_REVOCABLE","EXECUTION_IDENTITY_CONFLICT", "EXECUTION_CLOCK_INVALID", "CAMPAIGN_EXECUTION_LOCKED", "DAILY_MUTATION_LIMIT", "RUN_MUTATION_LIMIT", "DAILY_BUDGET_DELTA_LIMIT", "RUN_BUDGET_DELTA_LIMIT", "EXECUTION_OUTCOME_CONFLICT", "EXECUTION_CLAIM_REQUIRED"]);
+const codes = new Set(["RECONCILIATION_REJECTED", "RECONCILIATION_CONFLICT", "RECONCILIATION_MIGRATION_REQUIRED", "EXECUTION_REVOKED", "EXECUTION_EPOCH_STALE", "EXECUTION_DISABLED", "EXECUTION_ALREADY_SUBMITTED", "RESOURCE_EXECUTION_LOCKED", "MONEY_SCALE_CONFLICT", "AUTHORIZATION_REQUIRED", "AUTHORIZATION_NOT_APPROVED", "AUTHORITY_IDENTITY_CONFLICT", "POLICY_REVISION_STALE", "SOURCE_NOT_CURRENT", "AUTHORIZATION_NOT_REVOCABLE","EXECUTION_IDENTITY_CONFLICT", "EXECUTION_CLOCK_INVALID", "CAMPAIGN_EXECUTION_LOCKED", "DAILY_MUTATION_LIMIT", "RUN_MUTATION_LIMIT", "DAILY_BUDGET_DELTA_LIMIT", "RUN_BUDGET_DELTA_LIMIT", "EXECUTION_OUTCOME_CONFLICT", "EXECUTION_CLAIM_REQUIRED"]);
 function validText(value: unknown): value is string {
   return typeof value === "string" && value.trim() === value && value.length > 0 && value.length <= 512 && !/[\x00-\x1f\x7f]/.test(value);
 }
@@ -113,6 +113,46 @@ CREATE TRIGGER retain_enrollment BEFORE DELETE ON google_budget_enrollments BEGI
 CREATE TRIGGER immutable_enrollment_domain BEFORE UPDATE ON enrollment_domain BEGIN SELECT RAISE(ABORT,'immutable'); END;
 CREATE TRIGGER retain_enrollment_domain BEFORE DELETE ON enrollment_domain BEGIN SELECT RAISE(ABORT,'immutable'); END;
 `;
+/** Additive, opt-in offline reconciliation schema. Old ledgers remain valid. */
+export const RECONCILIATION_SCHEMA = `
+CREATE TABLE reconciliation_version (version INTEGER PRIMARY KEY CHECK(version=1)) STRICT;
+INSERT INTO reconciliation_version VALUES (1);
+CREATE TABLE execution_reconciliations (
+ evidence_id TEXT PRIMARY KEY, approval_id TEXT NOT NULL REFERENCES execution_claims(approval_id),
+ claim_identity TEXT NOT NULL, decision_id TEXT NOT NULL, approver_id TEXT NOT NULL,
+ company TEXT NOT NULL, provider TEXT NOT NULL, account_id TEXT NOT NULL, resource TEXT,
+ epoch INTEGER NOT NULL, evidence_type TEXT NOT NULL CHECK(evidence_type IN ('humanEvidence','providerReceiptObservation','executorQuiescence')),
+ evidence_reference TEXT NOT NULL, disposition TEXT NOT NULL CHECK(disposition IN ('observation','released_never_submitted')),
+ recorded_at INTEGER NOT NULL
+) STRICT;
+CREATE UNIQUE INDEX one_fence_release ON execution_reconciliations(approval_id) WHERE disposition='released_never_submitted';
+CREATE TRIGGER immutable_reconciliation BEFORE UPDATE ON execution_reconciliations BEGIN SELECT RAISE(ABORT,'immutable'); END;
+CREATE TRIGGER retain_reconciliation BEFORE DELETE ON execution_reconciliations BEGIN SELECT RAISE(ABORT,'immutable'); END;
+`;
+export interface ReconciliationEvidence {
+  evidenceId: string;
+  approvalId: string;
+  claimIdentity: string;
+  decisionId: string;
+  approverId: string;
+  company: string;
+  provider: "google" | "meta";
+  accountId: string;
+  resource: string | null;
+  epoch: number;
+  evidenceType: "humanEvidence" | "providerReceiptObservation" | "executorQuiescence";
+  evidenceReference: string;
+}
+export interface DispatchBoundary {
+  evidenceId: string; evidenceReference: string;
+  approvalId: string; claimIdentity: string; company: string; provider: string;
+  accountId: string; resource: string; epoch: number;
+  boundary: "canonical-single-coordinator-same-db-v1";
+}
+/** Trusted composition dependency, NOT request JSON/owner/verified flags.
+ * Must independently qualify the canonical executor's dispatch boundary. No
+ * default implementation or production adapter is supplied by this module. */
+export type VerifyDispatchQuiescence = (binding: Readonly<DispatchBoundary>) => DispatchBoundary;
 /** Explicit offline first setup only; caller must choose an absent path. */
 export function initializeCoordinatorOffline(databasePath: string): void {
   if (!path.isAbsolute(databasePath) || existsSync(databasePath)) throw unavailable();
@@ -131,6 +171,7 @@ export function schemaMatches(db: DatabaseSync, ddl: string): boolean {
 /** Trusted server-only authority. Never register request bodies or import JSON approvals. */
 export class ExecutionCoordinator {
   private db!: DatabaseSync;
+  private reconciliations = false;
   constructor(databasePath = path.join(process.cwd(), "data", "automation-execution.sqlite")) {
     try {
       if (!path.isAbsolute(databasePath) || databasePath === ":memory:") throw unavailable();
@@ -143,7 +184,10 @@ export class ExecutionCoordinator {
         if (Object.values(this.db.prepare("PRAGMA quick_check").get() ?? {})[0] !== "ok") throw unavailable();
         throw new Error("EXECUTION_COORDINATOR_MIGRATION_REQUIRED");
       }
-      if (!(schemaMatches(this.db, V1_SCHEMA + V2_ADDITIONS + HUMAN_SCHEMA) || schemaMatches(this.db, V1_SCHEMA + V2_ADDITIONS + HUMAN_SCHEMA + ENROLLMENT_SCHEMA)) || this.db.prepare("SELECT version FROM admission_version").get()?.version !== 2) throw unavailable();
+      const base = V1_SCHEMA + V2_ADDITIONS + HUMAN_SCHEMA;
+      this.reconciliations = [base + RECONCILIATION_SCHEMA, base + ENROLLMENT_SCHEMA + RECONCILIATION_SCHEMA].some(ddl => schemaMatches(this.db, ddl));
+      if (!(this.reconciliations || schemaMatches(this.db, base) || schemaMatches(this.db, base + ENROLLMENT_SCHEMA)) || this.db.prepare("SELECT version FROM admission_version").get()?.version !== 2 ||
+        (this.reconciliations && this.db.prepare("SELECT version FROM reconciliation_version").get()?.version !== 1)) throw unavailable();
       const check = this.db.prepare("PRAGMA quick_check").get();
       if (!check || Object.values(check)[0] !== "ok") throw unavailable();
     } catch (error) {
@@ -339,10 +383,12 @@ export class ExecutionCoordinator {
       if (!binding || binding.currency !== request.currency || binding.money_scale !== request.moneyScale || binding.epoch !== request.authorityEpoch || binding.resource !== request.budgetResource || binding.company !== request.company) throw new Error("EXECUTION_IDENTITY_CONFLICT");
       this.db.prepare("UPDATE decision_authorizations SET status='consumed',changed_at=? WHERE approval_id=?").run(now, request.approvalId);
       const day = new Date(now).toISOString().slice(0, 10);
-      if (this.db.prepare(`SELECT 1 FROM execution_claims WHERE company=? AND provider=? AND account_id=? AND campaign_id=? AND (day=? OR claimed_at > ?) LIMIT 1`).get(request.company, request.provider, request.accountId, request.campaignId, day, now - request.limits.cooldownHours * 3600000)) throw new Error("CAMPAIGN_EXECUTION_LOCKED");
+      const retainedCampaign = this.reconciliations ? " AND NOT EXISTS (SELECT 1 FROM execution_reconciliations r WHERE r.approval_id=execution_claims.approval_id AND r.disposition='released_never_submitted')" : "";
+      if (this.db.prepare(`SELECT 1 FROM execution_claims WHERE company=? AND provider=? AND account_id=? AND campaign_id=? AND ((day=?${retainedCampaign}) OR claimed_at > ?) LIMIT 1`).get(request.company, request.provider, request.accountId, request.campaignId, day, now - request.limits.cooldownHours * 3600000)) throw new Error("CAMPAIGN_EXECUTION_LOCKED");
       // Permanent, conservative exclusion: even confirmed outcomes require future explicit release semantics.
       const resource = request.provider === "google" ? request.budgetResource : `campaign:${request.campaignId}`;
-      if (this.db.prepare("SELECT 1 FROM resource_fences WHERE company=? AND provider=? AND account_id=? AND (resource IS NULL OR ? IS NULL OR resource=?) LIMIT 1").get(request.company, request.provider, request.accountId, resource, resource)) throw new Error("RESOURCE_EXECUTION_LOCKED");
+      const effective = this.reconciliations ? " AND NOT EXISTS (SELECT 1 FROM execution_reconciliations r WHERE r.approval_id=resource_fences.approval_id AND r.disposition='released_never_submitted')" : "";
+      if (this.db.prepare("SELECT 1 FROM resource_fences WHERE company=? AND provider=? AND account_id=? AND (resource IS NULL OR ? IS NULL OR resource=?)" + effective + " LIMIT 1").get(request.company, request.provider, request.accountId, resource, resource)) throw new Error("RESOURCE_EXECUTION_LOCKED");
       const daily = this.db.prepare("SELECT count(*) AS n FROM execution_claims WHERE company=? AND day=?").get(request.company, day)!;
       if (Number(daily.n) >= request.limits.maxMutationsPerDay) throw new Error("DAILY_MUTATION_LIMIT");
       const run = this.db.prepare("SELECT count(*) AS n FROM execution_claims WHERE company=? AND run_id=? AND day=?").get(request.company, request.runId, day)!;
@@ -397,6 +443,53 @@ export class ExecutionCoordinator {
       if (error instanceof Error && codes.has(error.message)) throw new Error(error.message);
       throw unavailable();
     }
+  }
+
+  /** Internal audit only. Provider observations are NOT independently verified
+   * receipts. Submitted/unknown executions cannot be released by this API. */
+  reconcile(input: ReconciliationEvidence, release: boolean = false, verify?: VerifyDispatchQuiescence): "recorded" | "already_recorded" {
+    if (!input || typeof input.claimIdentity !== "string" || input.claimIdentity.length > 20000 || typeof release !== "boolean" ||
+      ![input.evidenceId, input.approvalId, input.decisionId, input.approverId, input.company, input.accountId, input.evidenceReference].every(validText) ||
+      !["google", "meta"].includes(input.provider) || !Number.isSafeInteger(input.epoch) || input.epoch < 0 ||
+      (input.resource !== null && !validText(input.resource)) ||
+      !["humanEvidence", "providerReceiptObservation", "executorQuiescence"].includes(input.evidenceType)) throw new Error("RECONCILIATION_REJECTED");
+    // Copy before callback execution; never persist arbitrary caller fields.
+    const e = Object.freeze({ ...input });
+    return this.atomic(() => {
+      if (!this.reconciliations) throw new Error("RECONCILIATION_MIGRATION_REQUIRED");
+      const row = this.db.prepare(`SELECT c.identity,a.decision_id,a.approver_id,b.epoch,f.company,f.provider,f.account_id,f.resource
+        FROM execution_claims c JOIN decision_authorizations a USING(approval_id)
+        JOIN authorization_bindings b USING(approval_id) JOIN resource_fences f USING(approval_id)
+        WHERE c.approval_id=? AND a.identity=c.identity`).get(e.approvalId);
+      if (!row || row.identity !== e.claimIdentity || row.decision_id !== e.decisionId || row.approver_id !== e.approverId ||
+        row.company !== e.company || row.provider !== e.provider || row.account_id !== e.accountId || row.resource !== e.resource || row.epoch !== e.epoch) throw new Error("RECONCILIATION_REJECTED");
+      const disposition = release ? "released_never_submitted" : "observation";
+      const values = [e.evidenceId,e.approvalId,e.claimIdentity,e.decisionId,e.approverId,e.company,e.provider,e.accountId,e.resource,e.epoch,e.evidenceType,e.evidenceReference,disposition];
+      const old = this.db.prepare("SELECT * FROM execution_reconciliations WHERE evidence_id=?").get(e.evidenceId);
+      if (old) {
+        if (JSON.stringify(Object.values(old).slice(0,-1)) !== JSON.stringify(values)) throw new Error("RECONCILIATION_CONFLICT");
+        return "already_recorded";
+      }
+      if (release) {
+        if (e.resource === null || e.evidenceType !== "executorQuiescence" || typeof verify !== "function" ||
+          this.control(e.company)?.epoch !== e.epoch ||
+          this.db.prepare("SELECT 1 FROM execution_submissions WHERE approval_id=? UNION ALL SELECT 1 FROM execution_outcomes WHERE approval_id=? LIMIT 1").get(e.approvalId,e.approvalId) ||
+          this.db.prepare("SELECT 1 FROM execution_reconciliations WHERE approval_id=? AND disposition='released_never_submitted'").get(e.approvalId)) throw new Error("RECONCILIATION_REJECTED");
+        const binding: Readonly<DispatchBoundary> = Object.freeze({ evidenceId:e.evidenceId,evidenceReference:e.evidenceReference,approvalId:e.approvalId,claimIdentity:e.claimIdentity,company:e.company,provider:e.provider,accountId:e.accountId,resource:e.resource,epoch:e.epoch,boundary:"canonical-single-coordinator-same-db-v1" });
+        const attested = verify(binding);
+        if (!attested || Object.keys(attested).sort().join() !== Object.keys(binding).sort().join() ||
+          Object.entries(binding).some(([key,value]) => attested[key as keyof DispatchBoundary] !== value)) throw new Error("RECONCILIATION_REJECTED");
+        // Defensive recheck after trusted callback: nested coordinator operations
+        // must not admit a submission or change epoch inside the same transaction.
+        if (this.control(e.company)?.epoch !== e.epoch ||
+          this.db.prepare("SELECT 1 FROM execution_submissions WHERE approval_id=? UNION ALL SELECT 1 FROM execution_outcomes WHERE approval_id=? LIMIT 1").get(e.approvalId,e.approvalId)) throw new Error("RECONCILIATION_REJECTED");
+        // Same writer lock as admission. Either admission wins and release fails,
+        // or revocation + audit commit first and every subsequent admission fails.
+        this.db.prepare("INSERT OR IGNORE INTO execution_revocations VALUES (?)").run(e.approvalId);
+      }
+      this.db.prepare("INSERT INTO execution_reconciliations VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(...values,Date.now());
+      return "recorded";
+    });
   }
 
   reconciliationStatus(approvalId: string): "needs_reconciliation" | "provider_confirmed" {
