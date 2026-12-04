@@ -56,13 +56,18 @@ export function gatewayGoogleCustomer(customerId: string, loginCustomerId?: stri
 }
 
 // Khởi tạo customer client
-export function getGoogleAdsCustomer(company: string): Customer {
+export function getGoogleAdsCustomer(company: string, expectedAccountId?: string): Customer {
+  const mapped = GOOGLE_CUSTOMER_IDS[company]
+  // Exact-money reads bind the normalized customer ID before client creation.
+  // Existing callers retain their mapping behavior; caller input alone grants no scope.
+  if (expectedAccountId !== undefined && (!/^[1-9][0-9]{0,19}$/.test(expectedAccountId) || typeof mapped !== "string" || mapped.replace(/-/g, "") !== expectedAccountId)) throw new Error("GOOGLE_ACCOUNT_MAPPING_MISMATCH")
+  const customerId = expectedAccountId ?? mapped
   if (gatewayEnabled()) {
-    const id = GOOGLE_CUSTOMER_IDS[company]
+    const id = customerId
     return gatewayGoogleCustomer(id, id ? loginCustomerIdFor(id) : undefined)
   }
   return getClient().Customer({
-    customer_id:      GOOGLE_CUSTOMER_IDS[company],
+    customer_id:      customerId,
     refresh_token:    effectiveGoogleEnv().GOOGLE_ADS_REFRESH_TOKEN!,
     login_customer_id: effectiveGoogleEnv().GOOGLE_ADS_LOGIN_CUSTOMER_ID,
   })

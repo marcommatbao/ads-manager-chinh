@@ -4,7 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Socket } from "node:net";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { ExecutionCoordinator, type CoordinationRequest } from "../lib/automation/execution-coordinator";
+import { initializeCoordinatorOffline, ExecutionCoordinator, type CoordinationRequest } from "../lib/automation/execution-coordinator";
 import { convertBudgetUnits, executeBoundedBudget, type CollectedBudget, type SingleAttemptBudgetAdapter } from "../lib/automation/bounded-execution";
 const cleanup: (() => void)[] = [];
 beforeEach(() => {
@@ -16,6 +16,7 @@ function fixture(register = true) {
   const dir = mkdtempSync(path.join(tmpdir(), "bounded-"));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, "fixture.sqlite");
+  initializeCoordinatorOffline(file);
   const c = new ExecutionCoordinator(file); const db = new DatabaseSync(file);
   cleanup.push(() => { db.close(); c.close(); });
   const r: CoordinationRequest = { approvalId: "fixture", decisionId: "d", approvalSnapshotHash: "hash", company: "MBC", provider: "google", accountId: "1", campaignId: "2", budgetResource: "customers/1/campaignBudgets/3", budgetKind: "campaign_daily_budget", currency: "USD", moneyScale: 100, authorityEpoch: 0, beforeBudgetMinor: 100, proposedBudgetMinor: 110, runId: "run", sourceScope: "scope", sourceHash: "source", sourceReadAt: new Date(Date.now() - 1000).toISOString(), expiresAt: new Date(Date.now() + 60000).toISOString(), policyIdentity: "policy", limits: { maxMutationsPerDay: 2, maxMutationsPerRun: 2, cooldownHours: 0, maxAbsoluteBudgetDeltaPerDayMinor: 100, maxAbsoluteBudgetDeltaPerRunMinor: 100 } };

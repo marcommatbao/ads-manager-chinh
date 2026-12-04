@@ -6,13 +6,14 @@ import { DatabaseSync } from "node:sqlite";
 import ts from "typescript";
 import { Socket } from "node:net";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
-import { ExecutionCoordinator, type CoordinationRequest, V1_SCHEMA } from "../lib/automation/execution-coordinator";
+import { initializeCoordinatorOffline, ExecutionCoordinator, type CoordinationRequest, V1_SCHEMA } from "../lib/automation/execution-coordinator";
 import { migrateCoordinatorV1Offline } from "../lib/automation/execution-coordinator-migration";
 const dirs: string[] = [];
 const fixturePaths = new WeakMap<ExecutionCoordinator, string>();
-function fixture() {
+function fixture(initialize = true) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "coordinator-")); dirs.push(dir);
   const db = path.join(dir, "claims.sqlite");
+  if (initialize) initializeCoordinatorOffline(db);
   const modulePath = path.join(dir, "coordinator.mjs");
   writeFileSync(modulePath, `import { Socket } from "node:net"; Socket.prototype.connect = function(){throw new Error("OUTBOUND_NETWORK_FORBIDDEN")}; globalThis.fetch = async function(){throw new Error("OUTBOUND_NETWORK_FORBIDDEN")};\n` + ts.transpileModule(readFileSync("lib/automation/execution-coordinator.ts", "utf8"), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText);
   return { db, module: modulePath };
@@ -380,7 +381,7 @@ it("submission is one-shot, durable and does not claim to cancel in-flight work"
 });
 
 it("v1 requires explicit additive offline migration, unique backup and restore compare; history quarantines", async () => {
-  const f = fixture(), db = new DatabaseSync(f.db);
+  const f = fixture(false), db = new DatabaseSync(f.db);
   db.exec(V1_SCHEMA);
   db.exec("INSERT INTO decision_authorizations VALUES ('historic','historic-decision','opaque','fixture-approver',1,'consumed',1); INSERT INTO authority_policies VALUES ('MBC','historic-revision'); INSERT INTO authority_policy_history VALUES ('MBC','historic-revision')");
   db.exec("INSERT INTO execution_claims VALUES ('historic','opaque','MBC','google','account','old-campaign','old-run','2000-01-01',1); INSERT INTO execution_budget_reservations VALUES ('historic','USD',99); INSERT INTO execution_outcomes VALUES ('old-event','historic','opaque','unknown',2)");

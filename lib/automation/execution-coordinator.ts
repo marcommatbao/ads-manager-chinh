@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { mkdirSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 
 export interface CoordinationRequest {
@@ -96,6 +96,20 @@ CREATE TRIGGER immutable_revocation BEFORE UPDATE ON execution_revocations BEGIN
 CREATE TRIGGER retain_submission BEFORE DELETE ON execution_submissions BEGIN SELECT RAISE(ABORT,'immutable'); END;
 CREATE TRIGGER immutable_submission BEFORE UPDATE ON execution_submissions BEGIN SELECT RAISE(ABORT,'immutable'); END;
 `;
+export const HUMAN_SCHEMA = `
+CREATE TABLE human_intents (id TEXT PRIMARY KEY, company TEXT NOT NULL, request TEXT NOT NULL, hash TEXT NOT NULL, actor TEXT NOT NULL, source_expiry TEXT NOT NULL) STRICT;
+CREATE TABLE human_events (id INTEGER PRIMARY KEY, intent_id TEXT, company TEXT NOT NULL, actor TEXT NOT NULL, operation TEXT NOT NULL, recorded_at INTEGER NOT NULL, proof_hash TEXT NOT NULL) STRICT;
+CREATE TRIGGER immutable_human_intent BEFORE UPDATE ON human_intents BEGIN SELECT RAISE(ABORT,'immutable'); END;
+CREATE TRIGGER retain_human_intent BEFORE DELETE ON human_intents BEGIN SELECT RAISE(ABORT,'immutable'); END;
+CREATE TRIGGER immutable_human_event BEFORE UPDATE ON human_events BEGIN SELECT RAISE(ABORT,'immutable'); END;
+CREATE TRIGGER retain_human_event BEFORE DELETE ON human_events BEGIN SELECT RAISE(ABORT,'immutable'); END;
+`;
+/** Explicit offline first setup only; caller must choose an absent path. */
+export function initializeCoordinatorOffline(databasePath: string): void {
+  if (!path.isAbsolute(databasePath) || existsSync(databasePath)) throw unavailable();
+  const db = new DatabaseSync(databasePath);
+  try { db.exec("BEGIN IMMEDIATE;" + V1_SCHEMA + V2_ADDITIONS + HUMAN_SCHEMA + "COMMIT;"); } finally { db.close(); }
+}
 export function schemaMatches(db: DatabaseSync, ddl: string): boolean {
   const expected = new DatabaseSync(":memory:");
   try {
@@ -111,16 +125,16 @@ export class ExecutionCoordinator {
   constructor(databasePath = path.join(process.cwd(), "data", "automation-execution.sqlite")) {
     try {
       if (!path.isAbsolute(databasePath) || databasePath === ":memory:") throw unavailable();
-      mkdirSync(path.dirname(databasePath), { recursive: true });
+      if (!existsSync(databasePath)) throw unavailable();
       this.db = new DatabaseSync(databasePath);
       this.db.exec("PRAGMA busy_timeout=1500; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON");
       const existing = this.db.prepare("SELECT 1 FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 1").get();
-      if (!existing) this.atomic(() => { this.db.exec(V1_SCHEMA + V2_ADDITIONS); });
-      else if (schemaMatches(this.db, V1_SCHEMA)) {
+      if (!existing) throw unavailable();
+      if (schemaMatches(this.db, V1_SCHEMA) || schemaMatches(this.db, V1_SCHEMA + V2_ADDITIONS)) {
         if (Object.values(this.db.prepare("PRAGMA quick_check").get() ?? {})[0] !== "ok") throw unavailable();
         throw new Error("EXECUTION_COORDINATOR_MIGRATION_REQUIRED");
       }
-      if (!schemaMatches(this.db, V1_SCHEMA + V2_ADDITIONS) || this.db.prepare("SELECT version FROM admission_version").get()?.version !== 2) throw unavailable();
+      if (!schemaMatches(this.db, V1_SCHEMA + V2_ADDITIONS + HUMAN_SCHEMA) || this.db.prepare("SELECT version FROM admission_version").get()?.version !== 2) throw unavailable();
       const check = this.db.prepare("PRAGMA quick_check").get();
       if (!check || Object.values(check)[0] !== "ok") throw unavailable();
     } catch (error) {
@@ -154,14 +168,15 @@ export class ExecutionCoordinator {
   }
 
   private atomic<T>(operation: () => T): T {
+    const nested = this.db.isTransaction;
     let begun = false;
     try {
-      this.db.exec("BEGIN IMMEDIATE"); begun = true;
+      this.db.exec(nested ? "SAVEPOINT human_nested" : "BEGIN IMMEDIATE"); begun = true;
       const result = operation();
-      this.db.exec("COMMIT"); begun = false;
+      this.db.exec(nested ? "RELEASE human_nested" : "COMMIT"); begun = false;
       return result;
     } catch (error) {
-      if (begun) { try { this.db.exec("ROLLBACK"); } catch { /* fail closed */ } }
+      if (begun) { try { this.db.exec(nested ? "ROLLBACK TO human_nested; RELEASE human_nested" : "ROLLBACK"); } catch { /* fail closed */ } }
       if (error instanceof Error && codes.has(error.message)) throw new Error(error.message);
       throw unavailable();
     }
@@ -384,6 +399,34 @@ export class ExecutionCoordinator {
       if (error instanceof Error && codes.has(error.message)) throw error;
       throw unavailable();
     }
+  }
+  /** Synchronous fresh member proof must be obtained AFTER acquiring writer lock. */
+  humanTransaction<T>(proof: () => string, operation: (actor: string) => T): T {
+    let original: unknown;
+    try { return this.atomic(() => { try { return operation(proof()); } catch (e) { original=e; throw e; } }); }
+    catch (e) { throw original ?? e; }
+  }
+  control(company: string): { epoch: number; enabled: number } | null {
+    return this.db.prepare("SELECT epoch,enabled FROM execution_controls WHERE company=?").get(company) as {epoch:number;enabled:number} | undefined ?? null;
+  }
+  storeHumanIntent(r: CoordinationRequest, hash: string, actor: string, sourceExpiry: string, proofHash: string): void {
+    this.canonical(r);
+    this.db.prepare("INSERT INTO human_intents VALUES (?,?,?,?,?,?)").run(r.approvalId,r.company,JSON.stringify(r),hash,actor,sourceExpiry);
+    this.humanEvent(r.company,actor,"prepare",r.approvalId,proofHash);
+  }
+  humanIntent(id: string): { request: CoordinationRequest; hash: string; actor: string; sourceExpiry: string } {
+    const row = this.db.prepare("SELECT * FROM human_intents WHERE id=?").get(id);
+    if (!row) throw new Error("AUTHORIZATION_REQUIRED");
+    return { request: JSON.parse(String(row.request)), hash: String(row.hash), actor: String(row.actor), sourceExpiry: String(row.source_expiry) };
+  }
+  humanEvent(company: string, actor: string, operation: string, id: string | null, proofHash: string): void {
+    this.db.prepare("INSERT INTO human_events(intent_id,company,actor,operation,recorded_at,proof_hash) VALUES (?,?,?,?,?,?)").run(id,company,actor,operation,Date.now(),proofHash);
+  }
+  registeredHumanRequest(id: string): CoordinationRequest {
+    const intent = this.humanIntent(id);
+    const row = this.db.prepare("SELECT identity,status FROM decision_authorizations WHERE approval_id=?").get(id);
+    if (!row || row.identity !== this.canonical(intent.request) || !["approved","consumed"].includes(String(row.status))) throw new Error("AUTHORIZATION_NOT_APPROVED");
+    return intent.request;
   }
   close(): void { this.db.close(); }
 }
