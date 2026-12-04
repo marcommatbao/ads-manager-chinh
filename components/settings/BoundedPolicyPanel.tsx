@@ -20,7 +20,25 @@ export default function BoundedPolicyPanel() {
   const [result, setResult] = useState("");
   const [notice, setNotice] = useState("");
   const [storeReady, setStoreReady] = useState(false);
+  const [closeBinding, setCloseBinding] = useState<string | null>(null);
+  const [closeConfirmed, setCloseConfirmed] = useState(false);
+  const selected = records?.find(record => record.policyId === policyId);
+  const revoked = selected?.lifecycle === "revoked";
+  const binding = JSON.stringify([policyId, revision]);
+  function clearConfirmation() { setCloseBinding(null); setCloseConfirmed(false); }
+  function prepareRevision() {
+    clearConfirmation();
+    try {
+      const value = JSON.parse(policy);
+      if (!value || typeof value !== "object" || Array.isArray(value) || !Number.isSafeInteger(Number(revision)) || Number(revision) < 0 || !Number.isSafeInteger(Number(revision) + 1)) throw new Error("INVALID_REVISION");
+      setPolicy(JSON.stringify({ ...value, revision: String(Number(revision) + 1) }, null, 2));
+      setError("");
+    } catch { setError(t("settings.bounded.invalidJson")); }
+  }
   async function request(operation: "initialize" | "inspect" | "save" | "archive" | "evaluate" | "history", offset = 0) {
+    if ((operation === "save" || operation === "archive" || operation === "evaluate") && revoked) return;
+    if (operation === "archive" && (closeBinding !== binding || !closeConfirmed || !selected || selected.revision !== Number(revision))) return;
+    clearConfirmation();
     setBusy(true); setError(""); setResult(""); setNotice("");
     try {
       const command = operation === "initialize" ? { operation, confirmation: "FIRST_USE_PERSISTENT_VOLUME" }
@@ -36,6 +54,8 @@ export default function BoundedPolicyPanel() {
       if (operation === "evaluate") { setHistory(null); setNextOffset(null); }
       if (operation === "inspect") {
         setRecords(body.records); setStoreReady(true);
+        const current = body.records.find((record: BoundedDraftRecord) => record.policyId === policyId);
+        if (current) { setRevision(String(current.revision)); setPolicy(JSON.stringify(current.policy, null, 2)); }
         setNotice(t("settings.bounded.loaded", { count: body.records.length }));
       }
       if (operation === "initialize") {
@@ -43,7 +63,10 @@ export default function BoundedPolicyPanel() {
         setNotice(t("settings.bounded.initialized"));
       }
       setResult(JSON.stringify(body, null, 2));
-      if (body.record) { setNonce(""); setHistory(null); setNextOffset(null); setRevision(String(body.record.revision)); setPolicy(JSON.stringify(body.record.policy, null, 2)); }
+      if (body.record) {
+        setRecords(previous => [...(previous ?? []).filter(record => record.policyId !== body.record.policyId), body.record]);
+        setNotice(t(operation === "archive" ? "settings.bounded.closed" : "settings.bounded.saved", { id: body.record.policyId, revision: body.record.revision }));
+        setNonce(""); setHistory(null); setNextOffset(null); setRevision(String(body.record.revision)); setPolicy(JSON.stringify(body.record.policy, null, 2)); }
     } catch (e) { setError(e instanceof Error ? e.message : t("settings.bounded.error")); }
     finally { setBusy(false); }
   }
@@ -60,13 +83,25 @@ export default function BoundedPolicyPanel() {
     {notice && <p role="status" className="rounded border border-green-200 bg-green-50 p-3 text-sm text-green-900">{notice}</p>}
     {error && <p role="alert" className="rounded border border-red-200 bg-red-50 p-3 text-sm text-red-800 break-words">{error}</p>}
     {records === null ? <p>{t("settings.bounded.notLoaded")}</p> : records.length === 0 ? <p>{t("settings.bounded.empty")}</p> :
-      <ul>{records.map(r => <li key={r.policyId}><button className="underline" disabled={busy} onClick={() => { setHistory(null); setNextOffset(null); setNonce(""); setPolicyId(r.policyId); setRevision(String(r.revision)); setPolicy(JSON.stringify(r.policy, null, 2)); setResult(""); }}>{r.policyId} · {r.revision} · {r.lifecycle} · {r.policy.mode}</button></li>)}</ul>}
-    <label className="block text-sm">{t("settings.bounded.id")}<input className="block w-full rounded border p-2" value={policyId} onChange={e => { setPolicyId(e.target.value); setHistory(null); setNextOffset(null); setNonce(""); }} disabled={busy} /></label>
-    <label className="block text-sm">{t("settings.bounded.revision")}<input className="block w-full rounded border p-2" type="number" min="0" step="1" value={revision} onChange={e => { setRevision(e.target.value); setNonce(""); }} disabled={busy} /></label>
-    <label className="block text-sm">{t("settings.bounded.json")}<textarea className="block min-h-48 w-full rounded border p-2 font-mono text-xs" value={policy} onChange={e => setPolicy(e.target.value)} disabled={busy} /></label>
-    <div className="flex gap-2"><Button disabled={busy || !policyId || !policy} onClick={() => request("save")}>{t("settings.bounded.save")}</Button><Button disabled={busy || !policyId || Number(revision) < 1} onClick={() => request("archive")}>{t("settings.bounded.archive")}</Button></div>
+      <ul>{records.map(r => <li key={r.policyId}><button className="underline" disabled={busy} onClick={() => { clearConfirmation(); setNotice(""); setHistory(null); setNextOffset(null); setNonce(""); setPolicyId(r.policyId); setRevision(String(r.revision)); setPolicy(JSON.stringify(r.policy, null, 2)); setResult(""); }}>{r.policyId} · {r.revision} · {r.lifecycle} · {r.policy.mode}</button></li>)}</ul>}
+    <label className="block text-sm">{t("settings.bounded.id")}<input className="block w-full rounded border p-2" value={policyId} onChange={e => { clearConfirmation(); setNotice(""); setPolicyId(e.target.value); setRevision(String(records?.find(record => record.policyId === e.target.value)?.revision ?? 0)); setHistory(null); setNextOffset(null); setNonce(""); }} disabled={busy} /></label>
+    <label className="block text-sm">{t("settings.bounded.revision")}<input className="block w-full rounded border p-2" type="number" min="0" step="1" value={revision} onChange={e => { clearConfirmation(); setRevision(e.target.value); setNonce(""); }} disabled={busy} /></label>
+    <label className="block text-sm">{t("settings.bounded.json")}<textarea className="block min-h-48 w-full rounded border p-2 font-mono text-xs" value={policy} onChange={e => { clearConfirmation(); setPolicy(e.target.value); }} disabled={busy} /></label>
+    <p className="text-xs text-slate-600">{t("settings.bounded.revisionHelp", { revision: Number(revision) + 1 })}</p>
+    {revoked && <p role="status">{t("settings.bounded.revoked")}</p>}
+    <div className="flex flex-wrap gap-2">
+      <Button disabled={busy || revoked || !policy} onClick={prepareRevision}>{t("settings.bounded.prepareRevision")}</Button>
+      <Button disabled={busy || revoked || !policyId || !policy} onClick={() => request("save")}>{t("settings.bounded.save")}</Button>
+    </div>
+    <details key={binding} onToggle={e => { if (!e.currentTarget.open) clearConfirmation(); }}>
+      <summary className="cursor-pointer text-sm">{t("settings.bounded.archive")}</summary>
+      <p className="text-sm">{t("settings.bounded.closeWarning")}</p>
+      <p className="break-all font-mono text-sm">{policyId} · {revision}</p>
+      <label className="flex gap-2 text-sm"><input type="checkbox" disabled={busy || revoked || !selected || selected.revision !== Number(revision)} checked={closeBinding === binding && closeConfirmed} onChange={e => { setCloseBinding(binding); setCloseConfirmed(e.target.checked); }} />{t("settings.bounded.closeConfirm", { id: policyId, revision })}</label>
+      <Button disabled={busy || revoked || !selected || selected.revision !== Number(revision) || closeBinding !== binding || !closeConfirmed} onClick={() => request("archive")}>{t("settings.bounded.archive")}</Button>
+    </details>
     <label className="block text-sm">{t("settings.bounded.candidate")}<textarea className="block min-h-24 w-full rounded border p-2 font-mono text-xs" value={candidate} onChange={e => { setCandidate(e.target.value); setNonce(""); }} disabled={busy} /></label>
-    <Button disabled={busy || !candidate || !policyId || Number(revision) < 1} onClick={() => request("evaluate")}>{t("settings.bounded.evaluate")}</Button>
+    <Button disabled={busy || revoked || !candidate || !policyId || Number(revision) < 1} onClick={() => request("evaluate")}>{t("settings.bounded.evaluate")}</Button>
     <p className="text-xs text-slate-600">{t("settings.bounded.uncertain")}</p>
     {nonce && <p className="break-all font-mono text-xs">Nonce: {nonce}</p>}
     <Button disabled={busy || !nonce} onClick={() => setNonce("")}>{t("settings.bounded.newObservation")}</Button>
