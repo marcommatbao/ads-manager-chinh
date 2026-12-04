@@ -85,3 +85,56 @@ Constructor accepts only the exact v2 schema (tables/indexes/triggers) and versi
 The source is never replaced. Main must validate the candidate offline, preserve the unique backup, arrange permissions/durability for the target filesystem, and publish the candidate only while executors remain stopped. A failed candidate/backup is retained for inspection and is never automatically published. Rollback means retaining disabled operation and the verified backup; never replay old authorizations or silently downgrade a file with v2 activity. The helper cannot establish that external processes are stopped and is not an online migration protocol.
 
 Admission gate remaining: trusted authenticated approval/decision verification; collector ownership of exact resource and actual monetary units; authoritative policy/source/control/revocation ingestion; approved business caps; canonical executor integration and dispatch serialization; provider receipt/reconciliation semantics; shared runtime/storage validation. Legacy write surfaces remain outside these guarantees. UTC accounting is unchanged; no UTC+7/MCP claim merge was attempted. Tests use temporary SQLite files and actual OS processes with outbound sockets/fetch forbidden; no production data, provider access, build, service, deployment or publication is part of this change.
+
+## Milestone 1B: bounded executor contract (disabled fixture groundwork)
+
+`bounded-execution.ts` composes the actual coordinator APIs without changing them.
+It is an internal Node/server module, with no production import, route, job,
+Google setter integration or stored-approval ingestion. The caller must obtain a
+coordinator-bound request already registered by a trusted authenticated server
+path. No client approval flag or client current-state object establishes authority.
+The collector dependency must independently establish company/account ownership,
+exact resource, currency/scale, exclusive budget references and fresh money values.
+The existing floating-point Google state/setter APIs are not qualified adapters.
+`convertBudgetUnits` uses exact integer arithmetic and rejects fractional or unsafe
+results; it does not infer currency decimals or repair mislabeled upstream units.
+
+Order: bounded independent read → binding/before-money fingerprint check → actual
+`reserveAndClaim` authority/identity/policy/source/control checks → one-shot
+`admitSubmission` → one injected submit → bounded independent readback → immutable
+unknown/timeout outcome append. `already_claimed` never reaches admission or submit.
+Admission commit is the durable dispatch boundary; synchronous invocation follows
+without an intervening await. Revocation before admission blocks dispatch. A revoke
+after admission cannot cancel admitted/in-flight work, including a concurrent
+process revoke between commit and transport. This residual race is explicit.
+
+The adapter dependency declares `single-attempt-no-retry-v1`: implementation owners
+must independently qualify SDK, proxy and transport retry behavior. It is not an
+execution permission or request retry flag. No real SDK is qualified here. Deadlines
+bound waiting, not remote execution or synchronous event-loop blocking. Abort is
+advisory; rejected/late submit promises have no executor continuation that appends
+another outcome, releases quota or dispatches again. Each read and submit gets its
+own 1–30,000ms deadline. Readback runs even after a submit timeout and never retries
+submission. Adapters must not perform their own local outcome writes.
+
+All submitted results remain `needs_reconciliation`, including returned responses
+and desired readback equality. No receipt verifier exists, so this module never
+writes `provider_confirmed`. Equality cannot attribute a historical unknown to
+this attempt. Audit append failure returns `audit: uncertain`; durable admission,
+reservation and permanent fence remain. Admission failure after claiming also
+retains the claim/fence and propagates denial. No retry/release API is introduced.
+A pre-read failure/mismatch denies before reservation; a duplicate whose budget
+has since changed can deny that pre-read rather than return `already_claimed`.
+
+Fixtures use temporary native SQLite databases, fake adapters and forbidden
+fetch/socket networking. Fixture ingestion and successful injected submission do
+not establish production approval or complete a canary. Remaining main-owned work:
+trusted human approval/decision ingestion and synchronized policy/source/epoch/
+revocation authority; common writer integration and external-writer coordination;
+provider retry/runtime qualification and authoritative receipt reconciliation;
+shared storage/runtime validation and exact business-approved monetary limits.
+`executeStoredApproval` stays guarded, evaluator execution remains false, and
+scheduled shadow behavior stays unchanged. No live target, provider access,
+migration publication, build, service restart or deployment is authorized here.
+
+Local verification: `npx vitest run tests/bounded-execution.test.ts tests/execution-coordinator.test.ts tests/approval-store.test.ts` passed 63 tests in 3 files, including 18 executor tests. Scoped ESLint and `git diff --check` passed. All provider interactions were injected fixtures; these results are disabled-code evidence only.
