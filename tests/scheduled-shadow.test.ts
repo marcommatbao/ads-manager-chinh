@@ -157,3 +157,86 @@ it("job kill after final temporary-file sync is checked immediately before publi
   });
   await service.run(); expect(read).toHaveBeenCalledOnce(); expect((await inspect()).history[0].observation).toBeNull();
 });
+
+// Acceptance evidence uses only isolated journals and synthetic reads.
+async function evidence(revision?: number) {
+  const result = await service.admin({ operation: "inspect", ...(revision ? { configRevision: revision } : {}) });
+  return result as { evidence: { expectedOccurrences: number; claimedOccurrences: number; successfulReadObservations: number; readFailed: number; unresolvedClaims: number; missedOccurrences: number; state: string; endExclusiveMs: number }; nextCursor: string | null; history: { key: string }[] };
+}
+it("completed-minute boundary excludes the current due minute and includes it one minute later", async () => {
+  await configure();
+  expect((await evidence()).evidence.expectedOccurrences).toBe(0);
+  clock += 59999; expect((await evidence()).evidence.expectedOccurrences).toBe(0);
+  clock += 1; expect((await evidence()).evidence).toMatchObject({ expectedOccurrences: 1, claimedOccurrences: 0, readFailed: 0, missedOccurrences: 1 });
+  clock += 14 * 60000; expect((await evidence()).evidence.expectedOccurrences).toBe(1);
+  clock += 60000; expect((await evidence()).evidence.expectedOccurrences).toBe(2);
+});
+it("mid-minute publication rounds to the next cadence and never catches up", async () => {
+  clock += 1; await configure(); await service.run();
+  clock += 60000; expect((await evidence()).evidence.expectedOccurrences).toBe(0);
+  clock = config.startsAtMs + 15 * 60000; await service.run();
+  expect(read).toHaveBeenCalledOnce(); clock += 60000;
+  expect((await evidence()).evidence).toMatchObject({ expectedOccurrences: 1, successfulReadObservations: 1, missedOccurrences: 0 });
+});
+it("superseding kill ends old coverage exclusively and has zero expected itself, surviving restart", async () => {
+  await configure(); clock += 15 * 60000;
+  await configure(1, { enabled: false, killed: true }); clock += 60 * 60000;
+  service = make();
+  expect((await evidence(1)).evidence).toMatchObject({ expectedOccurrences: 1, missedOccurrences: 1, endExclusiveMs: config.startsAtMs + 15 * 60000, state: "superseded" });
+  expect((await evidence(2)).evidence).toMatchObject({ expectedOccurrences: 0, missedOccurrences: 0, state: "killed" });
+  expect(read).not.toHaveBeenCalled();
+});
+it("end is exclusive; expired evidence remains known even when the current config is disabled", async () => {
+  await configure(0, { endsAtMs: clock + 15 * 60000 }); clock += 30 * 60000;
+  expect((await evidence()).evidence).toMatchObject({ expectedOccurrences: 1, state: "expired" });
+  await configure(1, { enabled: false });
+  expect((await evidence(1)).evidence.expectedOccurrences).toBe(1);
+  expect((await evidence(2)).evidence.expectedOccurrences).toBe(0);
+});
+it("partitions successful reads, failed reads, unresolved claims and missing identities", async () => {
+  await configure(); await service.run();
+  clock += 15 * 60000; read.mockRejectedValue(new Error("synthetic")); await service.run();
+  clock += 15 * 60000; read.mockImplementation(async () => { enabled = false; return state; }); await service.run();
+  clock += 16 * 60000;
+  expect((await evidence()).evidence).toMatchObject({ expectedOccurrences: 4, claimedOccurrences: 3, successfulReadObservations: 1, readFailed: 1, unresolvedClaims: 1, missedOccurrences: 1 });
+});
+it("bounded maximum window enumerates three target identities, without provider calls", async () => {
+  await configure(0, { endsAtMs: clock + 30 * 86400000 });
+  // Fixture-only existing-ledger setup: distinct exact target bindings; no live state.
+  const ledger = JSON.parse(await fs.readFile(filePath, "utf8"));
+  ledger.configs[0].config.targets = ["456", "457", "458"].map(campaignId => ({ ...config.targets[0], campaignId }));
+  ledger.configs[0].config.maxReadsPerRun = 6;
+  await fs.writeFile(filePath, JSON.stringify(ledger));
+  clock += 31 * 86400000;
+  expect((await evidence()).evidence.expectedOccurrences).toBe(8640);
+  expect(read).not.toHaveBeenCalled();
+});
+it("claim pages retain an append-stable snapshot, filter binding and strict malformed-input rejection", async () => {
+  await configure(); await service.run(); clock += 15 * 60000; await service.run();
+  const first = await service.admin({ operation: "inspect", configRevision: 1, limit: 1 }) as Awaited<ReturnType<typeof evidence>>;
+  expect(first.nextCursor).toBeTruthy();
+  clock += 15 * 60000; await service.run();
+  const second = await service.admin({ operation: "inspect", configRevision: 1, limit: 1, cursor: first.nextCursor }) as Awaited<ReturnType<typeof evidence>>;
+  const altered = JSON.parse(Buffer.from(first.nextCursor!, "base64url").toString("utf8"));
+  altered.offset = 0;
+  await expect(service.admin({ operation: "inspect", configRevision: 1, limit: 1, cursor: Buffer.from(JSON.stringify(altered)).toString("base64url") })).rejects.toThrow();
+  expect(second.history).toHaveLength(1); expect(second.history[0].key).not.toBe(first.history[0].key); expect(second.nextCursor).toBeNull();
+  for (const patch of [{ cursor: "bad" }, { cursor: first.nextCursor, limit: 2 }, { cursor: first.nextCursor, configRevision: undefined }, { now: clock + 1 }, { limit: 101 }, { limit: 0 }, { limit: 1.5 }, { limit: "1" }, { cursor: "" }, { configRevision: -1 }, { configRevision: null }, { offset: 1 }, { configLimit: 51 }, { configRevision: 999 }, { replay: true }])
+    await expect(service.admin({ operation: "inspect", configRevision: 1, limit: 1, ...patch })).rejects.toThrow();
+});
+it("config pages are bounded and revision-anchored when another configuration appends", async () => {
+  await configure(); await configure(1, { enabled: false });
+  const first = await service.admin({ operation: "inspect", configLimit: 1 }) as { configs: { revision: number }[]; nextConfigBeforeRevision: number };
+  expect(first.configs.map(x => x.revision)).toEqual([2]);
+  await configure(2, { enabled: false, killed: true });
+  const older = await service.admin({ operation: "inspect", configLimit: 1, configBeforeRevision: first.nextConfigBeforeRevision }) as typeof first;
+  expect(older.configs.map(x => x.revision)).toEqual([1]);
+});
+it.each(["UNAUTHORIZED", "FORBIDDEN"])("rechecks historical company and current config permissions after reading: %s", async error => {
+  await configure(); await configure(1, { enabled: false, targets: [] });
+  let calls = 0;
+  const scoped = createScheduledShadow({ filePath, draftPath, now: () => clock, readCampaign: read, jobEnabled: () => enabled,
+    authorizeAdmin: async companies => { calls++; if (calls >= 4 && companies.includes("MBC")) throw new Error(error); return "human-fixture"; } });
+  await expect(scoped.admin({ operation: "inspect", configRevision: 1 })).rejects.toThrow(error);
+  expect(calls).toBe(4); expect(read).not.toHaveBeenCalled();
+});

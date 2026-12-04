@@ -79,3 +79,27 @@ it.each(["123", "999"])("actual server adapter checks account %s before provider
   const ledger = JSON.parse(await fs.readFile(m.path,"utf8"));
   expect(ledger.claims[0].observation).toMatchObject({executionAllowed:false,status:account==="123"?"BLOCKED":"read_failed"});
 });
+
+it.each([401, 403])("historical inspection returns %s if session/scope is revoked after ledger reads", async status => {
+  await admin({ operation: "initialize", confirmation: "FIRST_USE_PERSISTENT_VOLUME" });
+  const target = { policyId: "fixture", revision: 1, policyHash: "a".repeat(64), companyId: "MBC", accountId: "123", campaignId: "456", proposedValue: 950 };
+  const cfg = { enabled: false, killed: true, intervalMinutes: 15, startsAtMs: 6000000, endsAtMs: 9000000, maxReadsPerRun: 2, targets: [target] };
+  expect((await admin({ operation: "configure", expectedRevision: 0, config: cfg })).status).toBe(200);
+  expect((await admin({ operation: "configure", expectedRevision: 1, config: { ...cfg, targets: [] } })).status).toBe(200);
+  // Route gate, service gate, readiness recheck, pre-summary auth; then revoke at final recheck.
+  m.user.mockReset();
+  for (let i = 0; i < 4; i++) m.user.mockResolvedValueOnce(human);
+  m.user.mockResolvedValue(status === 401 ? null : { ...human, role: "admin", companies: ["MBI"] });
+  const response = await admin({ operation: "inspect", configRevision: 1, limit: 1 });
+  expect(response.status).toBe(status);
+  expect(await response.json()).toEqual({ error: status === 401 ? "UNAUTHORIZED" : "FORBIDDEN" });
+  expect(m.read).not.toHaveBeenCalled();
+});
+it("strict inspection HTTP rejects malformed cursors, future time and replay", async () => {
+  await admin({ operation: "initialize", confirmation: "FIRST_USE_PERSISTENT_VOLUME" });
+  for (const patch of [{ cursor: "bad" }, { now: 9000000 }, { replay: true }, { limit: 101 }]) {
+    const response = await admin({ operation: "inspect", ...patch });
+    expect(response.status).toBe(400);
+  }
+  expect(m.read).not.toHaveBeenCalled();
+});

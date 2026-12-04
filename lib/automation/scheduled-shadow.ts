@@ -24,7 +24,7 @@ export const shadowScheduleSchema = z.strictObject({
 });
 export const scheduledShadowCommand = z.discriminatedUnion("operation", [
   z.strictObject({ operation: z.literal("initialize"), confirmation: z.literal("FIRST_USE_PERSISTENT_VOLUME") }),
-  z.strictObject({ operation: z.literal("inspect") }),
+  z.strictObject({ operation: z.literal("inspect"), configRevision: integer.positive().optional(), cursor: z.string().min(1).max(1024).optional(), limit: integer.min(1).max(100).optional(), configBeforeRevision: integer.positive().optional(), configLimit: integer.min(1).max(50).optional() }),
   z.strictObject({ operation: z.literal("configure"), expectedRevision: integer, config: shadowScheduleSchema }),
 ]);
 type Target = z.infer<typeof shadowTargetSchema>;
@@ -107,18 +107,55 @@ export function createScheduledShadow(deps: {
       const companies = [...new Set([...s.configs.flatMap(c => c.config.targets.map(t => t.companyId)), ...(cmd.operation === "configure" ? cmd.config.targets.map(t => t.companyId) : [])])];
       await deps.authorizeAdmin(companies, actor);
       if (cmd.operation === "inspect") {
-        const c = current(s); let expected = 0, claimed = 0;
-        if (c?.config.enabled && !c.config.killed) {
-          const step = c.config.intervalMinutes * 60000;
-          const first = c.config.startsAtMs + Math.max(0, Math.ceil((c.atMs - c.config.startsAtMs) / step)) * step;
-          const end = Math.min(now() - 60000, c.config.endsAtMs - 1);
-          expected = Math.max(0, Math.floor((end - first) / step) + 1) * c.config.targets.length;
-          claimed = s.claims.filter(x => x.configRevision === c.revision && x.dueAtMs <= end).length;
+        const c = current(s), limit = cmd.limit ?? 100;
+        const selected = cmd.configRevision === undefined ? c : s.configs.find(x => x.revision === cmd.configRevision);
+        if (cmd.configRevision !== undefined && !selected) throw new z.ZodError([{ code: "custom", path: [], message: "Unknown config revision" }]);
+        const invalidCursor = () => { throw new z.ZodError([{ code: "custom", path: ["cursor"], message: "Invalid inspection cursor" }]); };
+        let snapshotSize = s.claims.length, offset = 0;
+        if (cmd.cursor) {
+          try {
+            const token = z.strictObject({ v: z.literal(1), revision: integer.nullable(), limit: integer.min(1).max(100), size: integer.max(10000), offset: integer.max(10000), anchor: z.string(), digest: z.string() }).parse(JSON.parse(Buffer.from(cmd.cursor, "base64url").toString("utf8")));
+            const { digest, ...binding } = token;
+            if (Buffer.from(JSON.stringify(token)).toString("base64url") !== cmd.cursor || digest !== hash(binding) || token.revision !== (cmd.configRevision ?? null) || token.limit !== limit || token.size > s.claims.length || token.anchor !== (s.claims[token.size - 1]?.key ?? "empty")) invalidCursor();
+            snapshotSize = token.size; offset = token.offset;
+          } catch { invalidCursor(); }
         }
+        const filtered = s.claims.slice(0, snapshotSize).filter(x => cmd.configRevision === undefined || x.configRevision === cmd.configRevision).reverse();
+        if (offset > filtered.length) invalidCursor();
+        const history = filtered.slice(offset, offset + limit);
+        const nextOffset = offset + history.length;
+        const binding = { v: 1, revision: cmd.configRevision ?? null, limit, size: snapshotSize, offset: nextOffset, anchor: s.claims[snapshotSize - 1]?.key ?? "empty" };
+        const nextCursor = nextOffset < filtered.length ? Buffer.from(JSON.stringify({ ...binding, digest: hash(binding) })).toString("base64url") : null;
+        const inspectedAtMs = now(), completedBeforeMs = Math.floor(inspectedAtMs / 60000) * 60000;
+        const evidence = selected ? (() => {
+          const cfg = selected.config, supersededAtMs = s.configs[selected.revision]?.atMs ?? null;
+          const step = cfg.intervalMinutes * 60000;
+          const firstDueAtMs = cfg.startsAtMs + Math.max(0, Math.ceil((selected.atMs - cfg.startsAtMs) / step)) * step;
+          const endExclusiveMs = Math.min(cfg.endsAtMs, supersededAtMs ?? cfg.endsAtMs, completedBeforeMs);
+          const expectedKeys = new Set<string>();
+          if (cfg.enabled && !cfg.killed) for (let due = firstDueAtMs; due < endExclusiveMs; due += step)
+            for (const target of cfg.targets) expectedKeys.add(occurrence(selected.revision, due, target));
+          const claims = s.claims.filter(x => x.configRevision === selected.revision && expectedKeys.has(x.key));
+          const successfulReadObservations = claims.filter(x => x.observation?.status === "BLOCKED").length;
+          const readFailed = claims.filter(x => x.observation?.status === "read_failed").length;
+          const unresolvedClaims = claims.filter(x => !x.observation).length;
+          return { configRevision: selected.revision, inspectedAtMs, firstDueAtMs, endExclusiveMs, completedBeforeMs, supersededAtMs,
+            state: supersededAtMs !== null ? "superseded" : cfg.killed ? "killed" : !cfg.enabled ? "disabled" : inspectedAtMs >= cfg.endsAtMs ? "expired" : inspectedAtMs < cfg.startsAtMs ? "scheduled" : "active",
+            expectedOccurrences: expectedKeys.size, claimedOccurrences: claims.length, successfulReadObservations, readFailed, unresolvedClaims,
+            missedOccurrences: expectedKeys.size - claims.length, hasReadEvidence: successfulReadObservations + readFailed > 0,
+            sampleCount: null, dataObservedAtMs: null, runtimeVerified: false, providerQualityVerified: false, coverageAccepted: false,
+            scope: "selected_config_completed_due_occurrences" };
+        })() : null;
+        const configLimit = cmd.configLimit ?? 50;
+        const configs = s.configs.filter(x => cmd.configBeforeRevision === undefined || x.revision < cmd.configBeforeRevision).slice(-configLimit).reverse();
+        const nextConfigBeforeRevision = configs.length && configs.at(-1)!.revision > 1 ? configs.at(-1)!.revision : null;
+        // Re-resolve identity and all historical company permissions after reading/calculating.
         await deps.authorizeAdmin(companies, actor);
-        return { config: c ?? null, history: s.claims.slice(-100).reverse(), totalClaims: s.claims.length,
-          historyLimit: 100, historyTruncated: s.claims.length > 100, missedScope: "current_config_revision_only",
-          heartbeatAtMs: s.lastTickAtMs, missedOccurrences: Math.max(0, expected - claimed),
+        return { config: c ?? null, selectedConfig: selected ?? null, configs, totalConfigs: s.configs.length, configLimit, nextConfigBeforeRevision,
+          history, totalClaims: filtered.length, historyLimit: limit, historyTruncated: nextCursor !== null, nextCursor,
+          historyScope: cmd.configRevision === undefined ? "all_config_revisions" : "selected_config_revision", snapshotClaims: snapshotSize,
+          evidence, missedScope: cmd.configRevision === undefined ? "current_config_revision_only" : "selected_config_revision_only",
+          heartbeatAtMs: s.lastTickAtMs, missedOccurrences: evidence?.missedOccurrences ?? 0,
           uncertainOrInFlight: s.claims.filter(x => !x.observation).length, executionAllowed: false, coverageAccepted: false };
       }
       if ((current(s)?.revision ?? 0) !== cmd.expectedRevision) throw new Error("SHADOW_CONFIG_CONFLICT");
