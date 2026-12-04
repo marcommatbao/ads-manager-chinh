@@ -338,9 +338,9 @@ export class ExecutionCoordinator {
   }
 
   /** One-shot trusted pre-submit admission. Commit before I/O; never wrap network in a transaction. */
-  admitSubmission(request: CoordinationRequest): void {
+  admitSubmission(request: CoordinationRequest, freshDispatchProof?: () => void): void {
     const identity = this.canonical(request);
-    this.atomic(() => {
+    this.humanTransaction(() => { freshDispatchProof?.(); return "dispatch"; }, () => {
       const now = Date.now();
       if (instant(request.expiresAt) <= now) throw new Error("AUTHORIZATION_NOT_APPROVED");
       if (this.db.prepare("SELECT 1 FROM execution_claims WHERE claimed_at>? LIMIT 1").get(now)) throw new Error("EXECUTION_CLOCK_INVALID");
@@ -529,6 +529,20 @@ export class ExecutionCoordinator {
     const row = this.db.prepare("SELECT identity,status FROM decision_authorizations WHERE approval_id=?").get(id);
     if (!row || row.identity !== this.canonical(intent.request) || !["approved","consumed"].includes(String(row.status))) throw new Error("AUTHORIZATION_NOT_APPROVED");
     return intent.request;
+  }
+  /** Composition binds the open handle to the canonical mount, exact enrollment,
+   * and the same freshly resolved signed session that registered authority. */
+  verifyHumanDispatch(id: string, hash: string, actor: string, proofHash: string, canonicalPath: string): CoordinationRequest {
+    const intent = this.humanIntent(id), r = this.registeredHumanRequest(id);
+    const database = this.db.prepare("PRAGMA database_list").all().find(row => row.name === "main");
+    if (database?.file !== canonicalPath) throw new Error("CANONICAL_COORDINATOR_REQUIRED");
+    if (intent.hash !== hash || r.approvalSnapshotHash !== hash) throw new Error("INTENT_HASH_CONFLICT");
+    if (!this.db.prepare("SELECT 1 FROM human_events WHERE intent_id=? AND operation='approve' AND actor=? AND proof_hash=?").get(id,actor,proofHash) ||
+        this.db.prepare("SELECT approver_id FROM decision_authorizations WHERE approval_id=?").get(id)?.approver_id !== actor) throw new Error("APPROVAL_SESSION_CHANGED");
+    if (this.db.prepare("SELECT company FROM google_budget_enrollments WHERE account_id=?").get(r.accountId)?.company !== r.company) throw new Error("EXACT_ENROLLMENT_REQUIRED");
+    if (!this.control(r.company)?.enabled) throw new Error("EXECUTION_DISABLED");
+    this.checkCurrent(r,Date.now());
+    return r;
   }
   close(): void { this.db.close(); }
 }

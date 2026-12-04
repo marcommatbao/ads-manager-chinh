@@ -80,6 +80,7 @@ export async function executeBoundedBudget(
   registeredRequest: CoordinationRequest,
   adapter: SingleAttemptBudgetAdapter,
   timeoutMs: number,
+  beforeAdmission?: () => void,
 ): Promise<BoundedExecutionResult> {
   if (adapter.transportContract !== "single-attempt-no-retry-v1" || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30000) throw new Error("EXECUTOR_CONTRACT_INVALID");
   // Snapshot before awaiting; collaborators cannot mutate the dispatch identity.
@@ -87,11 +88,12 @@ export async function executeBoundedBudget(
   const state = await bounded(timeoutMs, signal => adapter.read(r, signal));
   checkBinding(r, state);
   if (state.budgetMinor !== r.beforeBudgetMinor) throw new Error("EXECUTOR_MONEY_FINGERPRINT_CHANGED");
+  beforeAdmission?.();
   // Actual coordinator checks identity, authority, policy/source, epoch and money.
   if (coordinator.reserveAndClaim(r).status === "already_claimed") return { status: "already_claimed" };
   // Synchronous local dispatch boundary: no await/callback between admission and
   // invocation. A later revoke cannot cancel admitted/in-flight provider work.
-  coordinator.admitSubmission(r);
+  coordinator.admitSubmission(r,beforeAdmission);
   let submission: "returned" | "unknown" | "timeout";
   try { await bounded(timeoutMs, signal => adapter.submit(r, signal)); submission = "returned"; }
   catch (error) { submission = error instanceof Deadline ? "timeout" : "unknown"; }

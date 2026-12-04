@@ -3,7 +3,7 @@ import type { McpContext } from "@/lib/mcp/auth"
 
 const m = vi.hoisted(() => ({ query: vi.fn(), mutate: vi.fn(), state: vi.fn() }))
 vi.mock("@/lib/mcp/store", () => ({ readSettings: vi.fn(), writesToday: vi.fn() }))
-vi.mock("@/lib/campaigns/mutations", () => ({ readMetaNodeState: m.state }))
+vi.mock("@/lib/campaigns/mutations", async original => ({ ...await original<typeof import("@/lib/campaigns/mutations")>(), readMetaNodeState: m.state }))
 vi.mock("@/lib/google-ads-client", () => ({ getGoogleAdsCustomer: () => ({ query: m.query, mutateResources: m.mutate }), GOOGLE_CUSTOMER_IDS: { MBC: "1234567890" } }))
 import { entityState, providerReadError } from "@/lib/mcp/readiness"
 

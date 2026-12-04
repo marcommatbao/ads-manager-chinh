@@ -6,6 +6,7 @@ export { collectHumanBudget } from "./google-budget-evidence";
 export type { BudgetEvidence } from "./google-budget-evidence";
 import type { SessionUser } from "../auth";
 import { canAccessCompany } from "../permissions";
+import { readAutomationPolicy } from "./policy";
 import { isCompany } from "../companies/registry";
 import { ExecutionCoordinator, type CoordinationRequest } from "./execution-coordinator";
 import { executeBoundedBudget, type SingleAttemptBudgetAdapter } from "./bounded-execution";
@@ -83,7 +84,10 @@ export function createHumanApprovalService(deps: {
         if (!control || !control.enabled) return deny("EXECUTION_DISABLED");
         const delta = Math.abs(x.proposedBudgetMinor-source.budget.budgetMinor);
         if (!delta || delta>x.limits.maxAbsoluteBudgetDeltaPerRunMinor) return deny("INVALID_INTENT",400);
-        const id = randomUUID(), revision = randomUUID();
+        // Company policy comes from trusted server storage, never from an intent.
+        const revision = readAutomationPolicy().version;
+        c.registerCurrentPolicy(x.company,revision);
+        const id = randomUUID();
         const r: CoordinationRequest = { approvalId:id,decisionId:randomUUID(),approvalSnapshotHash:"pending",company:x.company,provider:"google",accountId:x.accountId,campaignId:x.campaignId,runId:randomUUID(),budgetResource:source.budget.budgetResource,budgetKind:"campaign_daily_budget",currency:source.budget.currency,moneyScale:source.budget.moneyScale,beforeBudgetMinor:source.budget.budgetMinor,proposedBudgetMinor:x.proposedBudgetMinor,authorityEpoch:control.epoch,sourceScope:`${source.provenance}:${randomUUID()}`,sourceHash:source.fingerprint,sourceReadAt:source.observedAt,expiresAt:x.expiresAt,policyIdentity:revision,limits:x.limits };
         r.approvalSnapshotHash=digest(r);
         c.storeHumanIntent(r,r.approvalSnapshotHash,actor,source.expiresAt,deps.sessionProofHash);
@@ -99,7 +103,9 @@ export function createHumanApprovalService(deps: {
       if (source.fingerprint!==r.sourceHash) return deny("SOURCE_CHANGED");
       return c.humanTransaction(locked,actor => {
         if (Date.parse(source.expiresAt)<=Date.now() || Date.parse(stored.sourceExpiry)<=Date.now()) return deny("SOURCE_NOT_CURRENT");
-        c.registerCurrentPolicy(r.company,r.policyIdentity);
+        // Synchronize current server policy, not the stored approval revision.
+        // The coordinator rejects stale bindings and never reactivates history.
+        c.registerCurrentPolicy(r.company,readAutomationPolicy().version);
         c.registerSource(r,stored.sourceExpiry);
         const status=c.registerAuthorization(r,actor);
         c.humanEvent(r.company,actor,"approve",x.id,deps.sessionProofHash);

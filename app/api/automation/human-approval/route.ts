@@ -1,3 +1,4 @@
+import { performance } from "node:perf_hooks";
 import { createHash } from "node:crypto";
 import { cookies } from "next/headers";
 import { readFileSync } from "node:fs";
@@ -8,6 +9,36 @@ import { z } from "zod";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 const json = (body: unknown,status=200) => Response.json(body,{status,headers:{"Cache-Control":"no-store"}});
+async function readBody(request: Request): Promise<unknown> {
+  const reader = request.body?.getReader();
+  if (!reader) throw new HumanApprovalError(400, "INVALID_INPUT");
+  const deadline = performance.now() + 5000;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let complete = false;
+  try {
+    const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new HumanApprovalError(504, "BODY_READ_TIMEOUT")), 5000); });
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    while (true) {
+      const { done, value } = await Promise.race([reader.read(), timeout]);
+      if (performance.now() >= deadline) throw new HumanApprovalError(504, "BODY_READ_TIMEOUT");
+      if (done) break;
+      size += value.byteLength;
+      if (size > 8192) throw new HumanApprovalError(413, "BODY_TOO_LARGE");
+      chunks.push(value);
+    }
+    complete = true;
+    try { return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks))); }
+    catch { throw new HumanApprovalError(400, "INVALID_INPUT"); }
+  } finally {
+    clearTimeout(timer);
+    // Never await an untrusted stream's cancellation promise. Pending reads settle
+    // on cancellation; late completion cannot resume collection after rejection.
+    if (!complete) void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
 export async function POST(request: Request) {
   let coordinator: ReturnType<typeof openHumanCoordinator> | undefined;
   try {
@@ -18,10 +49,7 @@ export async function POST(request: Request) {
     let valid = false;
     try { const u = new URL(origin!); valid = u.origin===origin && ["https:","http:"].includes(u.protocol) && !u.username && !u.password && !!host && u.host===host; } catch { /* deny */ }
     if (!valid || ![null,"same-origin"].includes(request.headers.get("sec-fetch-site")) || request.headers.get("content-type")?.split(";")[0].trim()!=="application/json") throw new HumanApprovalError(403,"CSRF_DENIED");
-    const reader = request.body?.getReader(); if (!reader) throw new HumanApprovalError(400,"INVALID_INPUT");
-    const chunks: Uint8Array[]=[]; let size=0;
-    try { while (true) { const {done,value}=await reader.read(); if (done) break; size+=value.byteLength; if (size>8192) { await reader.cancel(); throw new HumanApprovalError(413,"BODY_TOO_LARGE"); } chunks.push(value); } } finally { reader.releaseLock(); }
-    const raw = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const raw = await readBody(request);
     coordinator = openHumanCoordinator();
     const service = createHumanApprovalService({ coordinator,currentUser:getCurrentUser,collect:collectHumanBudget,sessionProofHash:createHash("sha256").update(token).digest("hex"),lockedUser:() => {
       const members: SessionMemberRecord[] = JSON.parse(readFileSync(resolve("data/team-members.json"),"utf8"));
