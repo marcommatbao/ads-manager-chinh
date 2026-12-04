@@ -7,6 +7,11 @@ export interface CoordinationRequest {
   decisionId: string;
   approvalSnapshotHash: string;
   currency: string;
+  /** Explicit integer units per major currency unit; no conversion is inferred. */
+  moneyScale: number;
+  authorityEpoch: number;
+  /** Collector-established exact Google customers/.../campaignBudgets/... binding. Null quarantines account. */
+  budgetResource: string | null;
   budgetKind: "campaign_daily_budget";
   beforeBudgetMinor: number;
   proposedBudgetMinor: number;
@@ -24,7 +29,7 @@ export interface CoordinationRequest {
 }
 export type CoordinationResult = { status: "claimed" | "already_claimed"; approvalId: string };
 const unavailable = () => new Error("EXECUTION_COORDINATOR_UNAVAILABLE");
-const codes = new Set(["AUTHORIZATION_REQUIRED", "AUTHORIZATION_NOT_APPROVED", "AUTHORITY_IDENTITY_CONFLICT", "POLICY_REVISION_STALE", "SOURCE_NOT_CURRENT", "AUTHORIZATION_NOT_REVOCABLE","EXECUTION_IDENTITY_CONFLICT", "EXECUTION_CLOCK_INVALID", "CAMPAIGN_EXECUTION_LOCKED", "DAILY_MUTATION_LIMIT", "RUN_MUTATION_LIMIT", "DAILY_BUDGET_DELTA_LIMIT", "RUN_BUDGET_DELTA_LIMIT", "EXECUTION_OUTCOME_CONFLICT", "EXECUTION_CLAIM_REQUIRED"]);
+const codes = new Set(["EXECUTION_REVOKED", "EXECUTION_EPOCH_STALE", "EXECUTION_DISABLED", "EXECUTION_ALREADY_SUBMITTED", "RESOURCE_EXECUTION_LOCKED", "MONEY_SCALE_CONFLICT", "AUTHORIZATION_REQUIRED", "AUTHORIZATION_NOT_APPROVED", "AUTHORITY_IDENTITY_CONFLICT", "POLICY_REVISION_STALE", "SOURCE_NOT_CURRENT", "AUTHORIZATION_NOT_REVOCABLE","EXECUTION_IDENTITY_CONFLICT", "EXECUTION_CLOCK_INVALID", "CAMPAIGN_EXECUTION_LOCKED", "DAILY_MUTATION_LIMIT", "RUN_MUTATION_LIMIT", "DAILY_BUDGET_DELTA_LIMIT", "RUN_BUDGET_DELTA_LIMIT", "EXECUTION_OUTCOME_CONFLICT", "EXECUTION_CLAIM_REQUIRED"]);
 function validText(value: unknown): value is string {
   return typeof value === "string" && value.trim() === value && value.length > 0 && value.length <= 512 && !/[\x00-\x1f\x7f]/.test(value);
 }
@@ -34,16 +39,8 @@ function instant(value: unknown): number {
   return Number.isFinite(n) && new Date(n).toISOString() === value ? n : NaN;
 }
 
-/** Trusted server-only authority. Never register request bodies or import JSON approvals. */
-export class ExecutionCoordinator {
-  private db!: DatabaseSync;
-  constructor(databasePath = path.join(process.cwd(), "data", "automation-execution.sqlite")) {
-    try {
-      if (!path.isAbsolute(databasePath) || databasePath === ":memory:") throw unavailable();
-      mkdirSync(path.dirname(databasePath), { recursive: true });
-      this.db = new DatabaseSync(databasePath);
-      this.db.exec(`PRAGMA busy_timeout=1500; PRAGMA synchronous=FULL;
-        CREATE TABLE IF NOT EXISTS authority_policies (
+// Versioned exact DDL. Existing databases are never silently repaired or reset.
+export const V1_SCHEMA = `CREATE TABLE IF NOT EXISTS authority_policies (
           company TEXT PRIMARY KEY, revision TEXT NOT NULL
         ) STRICT;
         CREATE TABLE IF NOT EXISTS authority_policy_history (
@@ -81,12 +78,54 @@ export class ExecutionCoordinator {
         ) STRICT;
         CREATE UNIQUE INDEX IF NOT EXISTS one_confirmed_outcome ON execution_outcomes(approval_id) WHERE kind='provider_confirmed';
         CREATE TRIGGER IF NOT EXISTS immutable_outcome_update BEFORE UPDATE ON execution_outcomes BEGIN SELECT RAISE(ABORT, 'immutable'); END;
-        CREATE TRIGGER IF NOT EXISTS immutable_outcome_delete BEFORE DELETE ON execution_outcomes BEGIN SELECT RAISE(ABORT, 'immutable'); END;
-        PRAGMA foreign_keys=ON;`);
+        CREATE TRIGGER IF NOT EXISTS immutable_outcome_delete BEFORE DELETE ON execution_outcomes BEGIN SELECT RAISE(ABORT, 'immutable'); END;`;
+export const V2_ADDITIONS = `
+CREATE TABLE admission_version (version INTEGER PRIMARY KEY CHECK(version=2)) STRICT;
+INSERT INTO admission_version VALUES (2);
+CREATE TABLE execution_controls (company TEXT PRIMARY KEY, epoch INTEGER NOT NULL CHECK(epoch>=0), enabled INTEGER NOT NULL CHECK(enabled IN (0,1))) STRICT;
+CREATE TABLE authorization_bindings (approval_id TEXT PRIMARY KEY REFERENCES decision_authorizations(approval_id), company TEXT NOT NULL, currency TEXT NOT NULL, money_scale INTEGER NOT NULL CHECK(money_scale>0), epoch INTEGER NOT NULL CHECK(epoch>=0), resource TEXT) STRICT;
+CREATE TABLE resource_fences (approval_id TEXT PRIMARY KEY REFERENCES execution_claims(approval_id), company TEXT NOT NULL, provider TEXT NOT NULL, account_id TEXT NOT NULL, resource TEXT) STRICT;
+CREATE TABLE execution_revocations (approval_id TEXT PRIMARY KEY REFERENCES decision_authorizations(approval_id)) STRICT;
+CREATE TABLE execution_submissions (approval_id TEXT PRIMARY KEY REFERENCES execution_claims(approval_id), submitted_at INTEGER NOT NULL) STRICT;
+CREATE TRIGGER retain_fence BEFORE DELETE ON resource_fences BEGIN SELECT RAISE(ABORT,'immutable'); END;
+CREATE TRIGGER immutable_fence BEFORE UPDATE ON resource_fences BEGIN SELECT RAISE(ABORT,'immutable'); END;
+CREATE TRIGGER retain_binding BEFORE DELETE ON authorization_bindings BEGIN SELECT RAISE(ABORT,'immutable'); END;
+CREATE TRIGGER immutable_binding BEFORE UPDATE ON authorization_bindings BEGIN SELECT RAISE(ABORT,'immutable'); END;
+CREATE TRIGGER retain_revocation BEFORE DELETE ON execution_revocations BEGIN SELECT RAISE(ABORT,'immutable'); END;
+CREATE TRIGGER immutable_revocation BEFORE UPDATE ON execution_revocations BEGIN SELECT RAISE(ABORT,'immutable'); END;
+CREATE TRIGGER retain_submission BEFORE DELETE ON execution_submissions BEGIN SELECT RAISE(ABORT,'immutable'); END;
+CREATE TRIGGER immutable_submission BEFORE UPDATE ON execution_submissions BEGIN SELECT RAISE(ABORT,'immutable'); END;
+`;
+export function schemaMatches(db: DatabaseSync, ddl: string): boolean {
+  const expected = new DatabaseSync(":memory:");
+  try {
+    expected.exec(ddl);
+    const rows = (d: DatabaseSync) => d.prepare("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name").all();
+    return JSON.stringify(rows(db)) === JSON.stringify(rows(expected));
+  } finally { expected.close(); }
+}
+
+/** Trusted server-only authority. Never register request bodies or import JSON approvals. */
+export class ExecutionCoordinator {
+  private db!: DatabaseSync;
+  constructor(databasePath = path.join(process.cwd(), "data", "automation-execution.sqlite")) {
+    try {
+      if (!path.isAbsolute(databasePath) || databasePath === ":memory:") throw unavailable();
+      mkdirSync(path.dirname(databasePath), { recursive: true });
+      this.db = new DatabaseSync(databasePath);
+      this.db.exec("PRAGMA busy_timeout=1500; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON");
+      const existing = this.db.prepare("SELECT 1 FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 1").get();
+      if (!existing) this.atomic(() => { this.db.exec(V1_SCHEMA + V2_ADDITIONS); });
+      else if (schemaMatches(this.db, V1_SCHEMA)) {
+        if (Object.values(this.db.prepare("PRAGMA quick_check").get() ?? {})[0] !== "ok") throw unavailable();
+        throw new Error("EXECUTION_COORDINATOR_MIGRATION_REQUIRED");
+      }
+      if (!schemaMatches(this.db, V1_SCHEMA + V2_ADDITIONS) || this.db.prepare("SELECT version FROM admission_version").get()?.version !== 2) throw unavailable();
       const check = this.db.prepare("PRAGMA quick_check").get();
       if (!check || Object.values(check)[0] !== "ok") throw unavailable();
-    } catch {
+    } catch (error) {
       try { this.db?.close(); } catch { /* sanitize initialization failures */ }
+      if (error instanceof Error && error.message === "EXECUTION_COORDINATOR_MIGRATION_REQUIRED") throw error;
       throw unavailable();
     }
   }
@@ -99,6 +138,9 @@ export class ExecutionCoordinator {
       if (![r.approvalId, r.decisionId, r.approvalSnapshotHash, r.company, r.accountId, r.campaignId, r.runId, r.sourceScope, r.sourceHash, r.policyIdentity].every(validText) || !["google", "meta"].includes(r.provider)) throw 0;
       if (!new Set(Intl.supportedValuesOf("currency")).has(r.currency) || r.budgetKind !== "campaign_daily_budget" ||
         ![r.beforeBudgetMinor, r.proposedBudgetMinor].every(n => Number.isSafeInteger(n) && n > 0)) throw 0;
+      if (!Number.isSafeInteger(r.authorityEpoch) || r.authorityEpoch < 0 ||
+        ![1,10,100,1000,10000,100000,1000000,10000000,100000000,1000000000].includes(r.moneyScale) ||
+        (r.budgetResource !== null && (r.provider !== "google" || !validText(r.budgetResource) || !/^customers\/[0-9]+\/campaignBudgets\/[0-9]+$/.test(r.budgetResource)))) throw 0;
       const l = r.limits;
       if (!l || ![l.maxAbsoluteBudgetDeltaPerDayMinor, l.maxAbsoluteBudgetDeltaPerRunMinor].every(n => Number.isSafeInteger(n) && n >= 0) ||
         l.maxAbsoluteBudgetDeltaPerRunMinor > l.maxAbsoluteBudgetDeltaPerDayMinor) throw 0;
@@ -106,7 +148,7 @@ export class ExecutionCoordinator {
       const readAt = instant(r.sourceReadAt), expires = instant(r.expiresAt);
       if (!Number.isFinite(readAt) || !Number.isFinite(expires) || readAt > now || expires <= now || readAt >= expires) throw 0;
       // Explicit projection: never persist extra properties/raw source payloads.
-      identity = JSON.stringify([r.decisionId, r.approvalSnapshotHash, r.currency, r.budgetKind, r.beforeBudgetMinor, r.proposedBudgetMinor, l.maxAbsoluteBudgetDeltaPerDayMinor, l.maxAbsoluteBudgetDeltaPerRunMinor, r.company, r.provider, r.accountId, r.campaignId, r.runId, r.sourceScope, r.sourceHash, r.sourceReadAt, r.expiresAt, r.policyIdentity, l.maxMutationsPerDay, l.maxMutationsPerRun, l.cooldownHours]);
+      identity = JSON.stringify([r.moneyScale, r.authorityEpoch, r.budgetResource, r.decisionId, r.approvalSnapshotHash, r.currency, r.budgetKind, r.beforeBudgetMinor, r.proposedBudgetMinor, l.maxAbsoluteBudgetDeltaPerDayMinor, l.maxAbsoluteBudgetDeltaPerRunMinor, r.company, r.provider, r.accountId, r.campaignId, r.runId, r.sourceScope, r.sourceHash, r.sourceReadAt, r.expiresAt, r.policyIdentity, l.maxMutationsPerDay, l.maxMutationsPerRun, l.cooldownHours]);
     } catch { throw new Error("INVALID_EXECUTION_COORDINATION"); }
     return identity;
   }
@@ -138,7 +180,7 @@ export class ExecutionCoordinator {
   }
 
   private sourceIdentity(r: CoordinationRequest): string {
-    return JSON.stringify([r.company, r.provider, r.accountId, r.campaignId, r.policyIdentity, r.sourceHash, r.sourceReadAt]);
+    return JSON.stringify([r.currency, r.moneyScale, r.budgetResource, r.company, r.provider, r.accountId, r.campaignId, r.policyIdentity, r.sourceHash, r.sourceReadAt]);
   }
 
   /** Collector-owned immutable binding and independent freshness deadline; no verified flag. */
@@ -167,6 +209,11 @@ export class ExecutionCoordinator {
   }
 
   private checkCurrent(r: CoordinationRequest, now: number): void {
+    const control = this.db.prepare("SELECT * FROM execution_controls WHERE company=?").get(r.company);
+    if (!control || control.enabled !== 1) throw new Error("EXECUTION_DISABLED");
+    if (control.epoch !== r.authorityEpoch) throw new Error("EXECUTION_EPOCH_STALE");
+    if (this.db.prepare("SELECT 1 FROM execution_revocations WHERE approval_id=?").get(r.approvalId)) throw new Error("EXECUTION_REVOKED");
+    if (this.db.prepare("SELECT 1 FROM authorization_bindings b WHERE b.currency=? AND b.money_scale!=? AND b.company=? LIMIT 1").get(r.currency, r.moneyScale, r.company)) throw new Error("MONEY_SCALE_CONFLICT");
     if (this.db.prepare("SELECT revision FROM authority_policies WHERE company=?").get(r.company)?.revision !== r.policyIdentity) throw new Error("POLICY_REVISION_STALE");
     const source = this.db.prepare("SELECT * FROM authority_sources WHERE scope=?").get(r.sourceScope);
     if (!source || source.status !== "current" || source.identity !== this.sourceIdentity(r) || Number(source.expires_at) <= now) throw new Error("SOURCE_NOT_CURRENT");
@@ -186,6 +233,7 @@ export class ExecutionCoordinator {
       }
       if (instant(request.expiresAt) <= now) throw new Error("AUTHORIZATION_NOT_APPROVED");
       this.db.prepare("INSERT INTO decision_authorizations VALUES (?,?,?,?,?,'approved',?)").run(request.approvalId, request.decisionId, identity, approverId, instant(request.expiresAt), now);
+      this.db.prepare("INSERT INTO authorization_bindings VALUES (?,?,?,?,?,?)").run(request.approvalId, request.company, request.currency, request.moneyScale, request.authorityEpoch, request.budgetResource);
       return "registered";
     });
   }
@@ -197,6 +245,45 @@ export class ExecutionCoordinator {
       const result = this.db.prepare("UPDATE decision_authorizations SET status='revoked',changed_at=? WHERE approval_id=? AND status='approved' AND expires_at>?").run(now, approvalId, now);
       if (result.changes !== 1) throw new Error("AUTHORIZATION_NOT_REVOCABLE");
       return "revoked";
+    });
+  }
+
+  /** Trusted kill/re-enable CAS. Every change increments epoch; old authority stays stale. */
+  setExecutionControl(company: string, expectedEpoch: number | null, enabled: boolean): number {
+    if (!validText(company) || typeof enabled !== "boolean" || (expectedEpoch !== null && (!Number.isSafeInteger(expectedEpoch) || expectedEpoch < 0 || expectedEpoch >= Number.MAX_SAFE_INTEGER))) throw new Error("INVALID_EXECUTION_COORDINATION");
+    return this.atomic(() => {
+      const row = this.db.prepare("SELECT epoch FROM execution_controls WHERE company=?").get(company);
+      if ((row?.epoch ?? null) !== expectedEpoch) throw new Error("EXECUTION_EPOCH_STALE");
+      const epoch = expectedEpoch === null ? 0 : expectedEpoch + 1;
+      this.db.prepare("INSERT INTO execution_controls VALUES (?,?,?) ON CONFLICT(company) DO UPDATE SET epoch=excluded.epoch,enabled=excluded.enabled").run(company, epoch, Number(enabled));
+      return epoch;
+    });
+  }
+
+  /** Independent of consumed status. Cannot cancel a call already in flight. */
+  revokeExecution(approvalId: string): void {
+    if (!validText(approvalId)) throw new Error("INVALID_EXECUTION_COORDINATION");
+    this.atomic(() => {
+      if (!this.db.prepare("SELECT 1 FROM decision_authorizations WHERE approval_id=?").get(approvalId)) throw new Error("AUTHORIZATION_REQUIRED");
+      this.db.prepare("INSERT OR IGNORE INTO execution_revocations VALUES (?)").run(approvalId);
+    });
+  }
+
+  /** One-shot trusted pre-submit admission. Commit before I/O; never wrap network in a transaction. */
+  admitSubmission(request: CoordinationRequest): void {
+    const identity = this.canonical(request);
+    this.atomic(() => {
+      const now = Date.now();
+      if (instant(request.expiresAt) <= now) throw new Error("AUTHORIZATION_NOT_APPROVED");
+      if (this.db.prepare("SELECT 1 FROM execution_claims WHERE claimed_at>? LIMIT 1").get(now)) throw new Error("EXECUTION_CLOCK_INVALID");
+      this.checkCurrent(request, now);
+      const claim = this.db.prepare("SELECT identity FROM execution_claims WHERE approval_id=?").get(request.approvalId);
+      if (!claim) throw new Error("EXECUTION_CLAIM_REQUIRED");
+      if (claim.identity !== identity) throw new Error("EXECUTION_IDENTITY_CONFLICT");
+      const auth = this.db.prepare("SELECT status FROM decision_authorizations WHERE approval_id=?").get(request.approvalId);
+      if (auth?.status !== "consumed") throw new Error("AUTHORIZATION_NOT_APPROVED");
+      if (this.db.prepare("SELECT 1 FROM execution_submissions WHERE approval_id=? UNION ALL SELECT 1 FROM execution_outcomes WHERE approval_id=? LIMIT 1").get(request.approvalId, request.approvalId)) throw new Error("EXECUTION_ALREADY_SUBMITTED");
+      this.db.prepare("INSERT INTO execution_submissions VALUES (?,?)").run(request.approvalId, Date.now());
     });
   }
 
@@ -224,15 +311,20 @@ export class ExecutionCoordinator {
       if (authorization.identity !== identity) throw new Error("EXECUTION_IDENTITY_CONFLICT");
       if (authorization.status !== "approved" || Number(authorization.expires_at) <= now) throw new Error("AUTHORIZATION_NOT_APPROVED");
       this.checkCurrent(request, now);
+      const binding = this.db.prepare("SELECT * FROM authorization_bindings WHERE approval_id=?").get(request.approvalId);
+      if (!binding || binding.currency !== request.currency || binding.money_scale !== request.moneyScale || binding.epoch !== request.authorityEpoch || binding.resource !== request.budgetResource || binding.company !== request.company) throw new Error("EXECUTION_IDENTITY_CONFLICT");
       this.db.prepare("UPDATE decision_authorizations SET status='consumed',changed_at=? WHERE approval_id=?").run(now, request.approvalId);
       const day = new Date(now).toISOString().slice(0, 10);
       if (this.db.prepare(`SELECT 1 FROM execution_claims WHERE company=? AND provider=? AND account_id=? AND campaign_id=? AND (day=? OR claimed_at > ?) LIMIT 1`).get(request.company, request.provider, request.accountId, request.campaignId, day, now - request.limits.cooldownHours * 3600000)) throw new Error("CAMPAIGN_EXECUTION_LOCKED");
+      // Permanent, conservative exclusion: even confirmed outcomes require future explicit release semantics.
+      const resource = request.provider === "google" ? request.budgetResource : `campaign:${request.campaignId}`;
+      if (this.db.prepare("SELECT 1 FROM resource_fences WHERE company=? AND provider=? AND account_id=? AND (resource IS NULL OR ? IS NULL OR resource=?) LIMIT 1").get(request.company, request.provider, request.accountId, resource, resource)) throw new Error("RESOURCE_EXECUTION_LOCKED");
       const daily = this.db.prepare("SELECT count(*) AS n FROM execution_claims WHERE company=? AND day=?").get(request.company, day)!;
       if (Number(daily.n) >= request.limits.maxMutationsPerDay) throw new Error("DAILY_MUTATION_LIMIT");
       const run = this.db.prepare("SELECT count(*) AS n FROM execution_claims WHERE company=? AND run_id=? AND day=?").get(request.company, request.runId, day)!;
       if (Number(run.n) >= request.limits.maxMutationsPerRun) throw new Error("RUN_MUTATION_LIMIT");
       // Unknown legacy reservations cannot be treated as zero budget usage.
-      if (this.db.prepare("SELECT 1 FROM execution_claims c LEFT JOIN execution_budget_reservations b USING(approval_id) WHERE c.company=? AND c.day=? AND b.approval_id IS NULL LIMIT 1").get(request.company, day)) throw unavailable();
+      if (this.db.prepare("SELECT 1 FROM execution_claims c LEFT JOIN execution_budget_reservations b USING(approval_id) LEFT JOIN authorization_bindings a USING(approval_id) WHERE c.company=? AND c.day=? AND (b.approval_id IS NULL OR a.approval_id IS NULL) LIMIT 1").get(request.company, day)) throw unavailable();
       const delta = Math.abs(request.proposedBudgetMinor - request.beforeBudgetMinor);
       const reservations = this.db.prepare("SELECT c.run_id, b.delta_minor FROM execution_claims c JOIN execution_budget_reservations b USING(approval_id) WHERE c.company=? AND c.day=? AND b.currency=?").all(request.company, day, request.currency);
       let dailyDelta = BigInt(0), runDelta = BigInt(0);
@@ -243,6 +335,7 @@ export class ExecutionCoordinator {
       if (dailyDelta + BigInt(delta) > BigInt(request.limits.maxAbsoluteBudgetDeltaPerDayMinor)) throw new Error("DAILY_BUDGET_DELTA_LIMIT");
       if (runDelta + BigInt(delta) > BigInt(request.limits.maxAbsoluteBudgetDeltaPerRunMinor)) throw new Error("RUN_BUDGET_DELTA_LIMIT");
       this.db.prepare("INSERT INTO execution_claims VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(request.approvalId, identity, request.company, request.provider, request.accountId, request.campaignId, request.runId, day, now);
+      this.db.prepare("INSERT INTO resource_fences VALUES (?,?,?,?,?)").run(request.approvalId, request.company, request.provider, request.accountId, resource);
       this.db.prepare("INSERT INTO execution_budget_reservations VALUES (?, ?, ?)").run(request.approvalId, request.currency, delta);
       this.db.exec("COMMIT"); transaction = false;
       return { status: "claimed", approvalId: request.approvalId };

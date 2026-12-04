@@ -4,19 +4,24 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import ts from "typescript";
-import { afterEach, expect, it, vi } from "vitest";
-import { ExecutionCoordinator, type CoordinationRequest } from "../lib/automation/execution-coordinator";
+import { Socket } from "node:net";
+import { beforeEach, afterEach, expect, it, vi } from "vitest";
+import { ExecutionCoordinator, type CoordinationRequest, V1_SCHEMA } from "../lib/automation/execution-coordinator";
+import { migrateCoordinatorV1Offline } from "../lib/automation/execution-coordinator-migration";
 const dirs: string[] = [];
 const fixturePaths = new WeakMap<ExecutionCoordinator, string>();
 function fixture() {
   const dir = mkdtempSync(path.join(os.tmpdir(), "coordinator-")); dirs.push(dir);
   const db = path.join(dir, "claims.sqlite");
   const modulePath = path.join(dir, "coordinator.mjs");
-  writeFileSync(modulePath, ts.transpileModule(readFileSync("lib/automation/execution-coordinator.ts", "utf8"), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText);
+  writeFileSync(modulePath, `import { Socket } from "node:net"; Socket.prototype.connect = function(){throw new Error("OUTBOUND_NETWORK_FORBIDDEN")}; globalThis.fetch = async function(){throw new Error("OUTBOUND_NETWORK_FORBIDDEN")};\n` + ts.transpileModule(readFileSync("lib/automation/execution-coordinator.ts", "utf8"), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText);
   return { db, module: modulePath };
 }
-const request = (extra: Partial<CoordinationRequest> = {}): CoordinationRequest => ({ approvalId: "a", decisionId: "decision", approvalSnapshotHash: "approval-hash", currency: "USD", budgetKind: "campaign_daily_budget", beforeBudgetMinor: 100, proposedBudgetMinor: 110, company: "MBC", provider: "google", accountId: "account", campaignId: "campaign", runId: "run", sourceScope: "registry-id", sourceHash: "sensitive-hash", sourceReadAt: new Date(Date.now() - 60000).toISOString(), expiresAt: new Date(Date.now() + 3600000).toISOString(), policyIdentity: "revision-1", limits: { maxMutationsPerDay: 5, maxMutationsPerRun: 5, cooldownHours: 24, maxAbsoluteBudgetDeltaPerDayMinor: 100, maxAbsoluteBudgetDeltaPerRunMinor: 100 }, ...extra });
+const request = (extra: Partial<CoordinationRequest> = {}): CoordinationRequest => ({ approvalId: "a", decisionId: "decision", approvalSnapshotHash: "approval-hash", currency: "USD", moneyScale: 100, authorityEpoch: 0, budgetResource: "customers/1/campaignBudgets/1", budgetKind: "campaign_daily_budget", beforeBudgetMinor: 100, proposedBudgetMinor: 110, company: "MBC", provider: "google", accountId: "account", campaignId: "campaign", runId: "run", sourceScope: "registry-id", sourceHash: "sensitive-hash", sourceReadAt: new Date(Date.now() - 60000).toISOString(), expiresAt: new Date(Date.now() + 3600000).toISOString(), policyIdentity: "revision-1", limits: { maxMutationsPerDay: 5, maxMutationsPerRun: 5, cooldownHours: 24, maxAbsoluteBudgetDeltaPerDayMinor: 100, maxAbsoluteBudgetDeltaPerRunMinor: 100 }, ...extra });
 function authorize(c: ExecutionCoordinator, r: CoordinationRequest) {
+  const db = new DatabaseSync(fixturePaths.get(c)!);
+  const control = db.prepare("SELECT 1 FROM execution_controls WHERE company=?").get(r.company); db.close();
+  if (!control) c.setExecutionControl(r.company, null, true);
   c.registerCurrentPolicy(r.company, r.policyIdentity);
   c.registerSource(r, r.expiresAt);
   c.registerAuthorization(r, "trusted-approver");
@@ -60,7 +65,11 @@ it("process death during an uncommitted write rolls back and leaves no phantom q
   expect(await child(f, request())).toBe("claimed");
 });
 
-afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+beforeEach(() => {
+  vi.spyOn(Socket.prototype, "connect").mockImplementation(() => { throw new Error("OUTBOUND_NETWORK_FORBIDDEN"); });
+  vi.stubGlobal("fetch", () => { throw new Error("OUTBOUND_NETWORK_FORBIDDEN"); });
+});
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 it("competing OS processes: distinct approvals on same campaign have exactly one winner", async () => {
   const f = fixture(); const c = coordinator(f.db); c.close();
   const r = request(); const results = await Promise.all([child(f, r), child(f, { ...r, approvalId: "b", decisionId: "decision-b", sourceScope: "source-b" })]);
@@ -69,7 +78,7 @@ it("competing OS processes: distinct approvals on same campaign have exactly one
 it.each(["daily", "run"])("competing OS processes enforce company %s cap across campaigns", async kind => {
   const f = fixture(); const c = coordinator(f.db); c.close();
   const r = request({ limits: { maxMutationsPerDay: kind === "daily" ? 1 : 5, maxMutationsPerRun: 1, cooldownHours: 0, maxAbsoluteBudgetDeltaPerDayMinor: 100, maxAbsoluteBudgetDeltaPerRunMinor: 100 } });
-  const results = await Promise.all([child(f, r), child(f, { ...r, approvalId: "b", decisionId: "decision-b", sourceScope: "source-b", campaignId: "other", runId: kind === "daily" ? "other" : "run" })]);
+  const results = await Promise.all([child(f, r), child(f, { ...r, approvalId: "b", decisionId: "decision-b", sourceScope: "source-b", campaignId: "other", budgetResource: "customers/1/campaignBudgets/2", runId: kind === "daily" ? "other" : "run" })]);
   expect(results.filter(x => x === "claimed")).toHaveLength(1);
   expect(results).toContain(kind === "daily" ? "DAILY_MUTATION_LIMIT" : "RUN_MUTATION_LIMIT");
 });
@@ -83,8 +92,8 @@ it("company/provider/account scopes differ while company quotas span providers",
   const f = fixture(), c = coordinator(f.db), r = request();
   try {
     registeredFixtureClaim(c, r);
-    for (const extra of [{ company: "MBI" }, { provider: "meta" as const }, { accountId: "other" }]) expect(registeredFixtureClaim(c, { ...r, ...extra, approvalId: JSON.stringify(extra), decisionId: JSON.stringify(extra), sourceScope: JSON.stringify(extra) }).status).toBe("claimed");
-    expect(() => registeredFixtureClaim(c, { ...r, approvalId: "cap", decisionId: "decision-cap", sourceScope: "source-cap", provider: "meta", campaignId: "other", limits: { ...r.limits, maxMutationsPerDay: 3, maxMutationsPerRun: 3 } })).toThrow("DAILY_MUTATION_LIMIT");
+    for (const extra of [{ company: "MBI" }, { provider: "meta" as const, budgetResource: null }, { accountId: "other" }]) expect(registeredFixtureClaim(c, { ...r, ...extra, approvalId: JSON.stringify(extra), decisionId: JSON.stringify(extra), sourceScope: JSON.stringify(extra) }).status).toBe("claimed");
+    expect(() => registeredFixtureClaim(c, { ...r, approvalId: "cap", decisionId: "decision-cap", sourceScope: "source-cap", provider: "meta", budgetResource: null, campaignId: "other", limits: { ...r.limits, maxMutationsPerDay: 3, maxMutationsPerRun: 3 } })).toThrow("DAILY_MUTATION_LIMIT");
   } finally { c.close(); }
 });
 it("failed insert rolls back quota and claim atomically", () => {
@@ -118,7 +127,7 @@ it("cooldown survives day rollover and uncertain claims never become replayable 
     expect(() => registeredFixtureClaim(c, { ...r, approvalId: "b", decisionId: "decision-b", sourceScope: "source-b" })).toThrow("CAMPAIGN_EXECUTION_LOCKED");
     admin.prepare("UPDATE execution_claims SET claimed_at=?").run(Date.now() - 48 * 3600000);
     expect(registeredFixtureClaim(c, r).status).toBe("already_claimed");
-    expect(registeredFixtureClaim(c, { ...r, approvalId: "b", decisionId: "decision-b", sourceScope: "source-b" }).status).toBe("claimed");
+    expect(() => registeredFixtureClaim(c, { ...r, approvalId: "b", decisionId: "decision-b", sourceScope: "source-b" })).toThrow("RESOURCE_EXECUTION_LOCKED");
   } finally { admin.close(); c.close(); }
 });
 
@@ -126,7 +135,7 @@ it.each(["daily", "run"])("OS processes reserve absolute delta under %s cap", as
   const f = fixture(); const c = coordinator(f.db); c.close();
   const r = request();
   r.limits = { ...r.limits, maxAbsoluteBudgetDeltaPerDayMinor: kind === "daily" ? 15 : 100, maxAbsoluteBudgetDeltaPerRunMinor: 15 };
-  const results = await Promise.all([child(f, r), child(f, { ...r, approvalId: "decrease", decisionId: "decision-decrease", sourceScope: "source-decrease", campaignId: "other", proposedBudgetMinor: 90, runId: kind === "daily" ? "other" : r.runId })]);
+  const results = await Promise.all([child(f, r), child(f, { ...r, approvalId: "decrease", decisionId: "decision-decrease", sourceScope: "source-decrease", campaignId: "other", budgetResource: "customers/1/campaignBudgets/2", proposedBudgetMinor: 90, runId: kind === "daily" ? "other" : r.runId })]);
   expect(results.filter(x => x === "claimed")).toHaveLength(1);
   expect(results).toContain(kind === "daily" ? "DAILY_BUDGET_DELTA_LIMIT" : "RUN_BUDGET_DELTA_LIMIT");
 });
@@ -154,8 +163,8 @@ it("currency ledgers stay separate and exact integer totals do not overflow", ()
   r.limits = { ...r.limits, maxAbsoluteBudgetDeltaPerDayMinor: cap, maxAbsoluteBudgetDeltaPerRunMinor: cap };
   try {
     registeredFixtureClaim(c, r);
-    expect(registeredFixtureClaim(c, { ...r, approvalId: "eur", decisionId: "decision-eur", sourceScope: "source-eur", campaignId: "eur", currency: "EUR" }).status).toBe("claimed");
-    expect(() => registeredFixtureClaim(c, { ...r, approvalId: "overflow", decisionId: "decision-overflow", sourceScope: "source-overflow", campaignId: "other" })).toThrow("DAILY_BUDGET_DELTA_LIMIT");
+    expect(registeredFixtureClaim(c, { ...r, approvalId: "eur", decisionId: "decision-eur", sourceScope: "source-eur", campaignId: "eur", budgetResource: "customers/1/campaignBudgets/3", currency: "EUR" }).status).toBe("claimed");
+    expect(() => registeredFixtureClaim(c, { ...r, approvalId: "overflow", decisionId: "decision-overflow", sourceScope: "source-overflow", campaignId: "other", budgetResource: "customers/1/campaignBudgets/2" })).toThrow("DAILY_BUDGET_DELTA_LIMIT");
   } finally { c.close(); }
 });
 it("budget insert rollback leaves neither claim nor quota", () => {
@@ -179,11 +188,11 @@ it("uncertain outcomes persist across restart without releasing claim or quota",
     expect(c.reconciliationStatus(r.approvalId)).toBe("needs_reconciliation");
     expect(c.recordOutcome({ eventId: "timeout", approvalId: r.approvalId, kind: "timeout" })).toBe("already_recorded");
     expect(registeredFixtureClaim(c, r).status).toBe("already_claimed");
-    expect(() => registeredFixtureClaim(c, { ...r, approvalId: "new", decisionId: "decision-new", sourceScope: "source-new", campaignId: "other" })).toThrow("DAILY_BUDGET_DELTA_LIMIT");
+    expect(() => registeredFixtureClaim(c, { ...r, approvalId: "new", decisionId: "decision-new", sourceScope: "source-new", campaignId: "other", budgetResource: "customers/1/campaignBudgets/2" })).toThrow("DAILY_BUDGET_DELTA_LIMIT");
     expect(() => c.recordOutcome({ eventId: "equality", approvalId: r.approvalId, kind: "provider_confirmed" })).toThrow("INVALID_EXECUTION_OUTCOME");
     c.recordOutcome({ eventId: "receipt", approvalId: r.approvalId, kind: "provider_confirmed", providerReceiptId: "trusted-receipt" });
     expect(c.reconciliationStatus(r.approvalId)).toBe("provider_confirmed");
-    expect(() => registeredFixtureClaim(c, { ...r, approvalId: "new", decisionId: "decision-new", sourceScope: "source-new", campaignId: "other" })).toThrow("DAILY_BUDGET_DELTA_LIMIT");
+    expect(() => registeredFixtureClaim(c, { ...r, approvalId: "new", decisionId: "decision-new", sourceScope: "source-new", campaignId: "other", budgetResource: "customers/1/campaignBudgets/2" })).toThrow("DAILY_BUDGET_DELTA_LIMIT");
     const db = new DatabaseSync(f.db);
     expect(() => db.exec("DELETE FROM execution_outcomes")).toThrow();
     expect(() => db.exec("UPDATE execution_outcomes SET kind='unknown'")).toThrow();
@@ -222,6 +231,7 @@ it.each(["policy", "source", "source_expiry", "approval_expiry", "revocation"])(
   const f = fixture(), c = coordinator(f.db), r = request();
   const db = new DatabaseSync(f.db);
   try {
+    c.setExecutionControl(r.company, null, true);
     c.registerCurrentPolicy(r.company, r.policyIdentity);
     c.registerSource(r, new Date(Date.now() + 1000).toISOString());
     c.registerAuthorization(r, "approver");
@@ -260,6 +270,7 @@ it("immutable registration rejects approval/decision replay and cannot restore t
 it("failed authorization and reservation inserts roll back registration and consumption", () => {
   const f = fixture(), c = coordinator(f.db), r = request(), db = new DatabaseSync(f.db);
   try {
+    c.setExecutionControl(r.company, null, true);
     c.registerCurrentPolicy(r.company, r.policyIdentity); c.registerSource(r, r.expiresAt);
     db.exec("CREATE TRIGGER fail_auth BEFORE INSERT ON decision_authorizations BEGIN SELECT RAISE(ABORT,'private'); END");
     expect(() => c.registerAuthorization(r, "approver")).toThrow("EXECUTION_COORDINATOR_UNAVAILABLE");
@@ -292,4 +303,119 @@ it("actual competing OS processes serialize revoke versus claim with exactly one
     expect(db.prepare("SELECT count(*) n FROM execution_budget_reservations").get()?.n).toBe(consumed ? 1 : 0);
     db.close();
   }
+});
+
+it("shared Google resource serializes distinct campaigns in real processes, survives UTC rollover, unknown and restart", async () => {
+  const f = fixture(), r = request();
+  const other = { ...r, approvalId: "shared-b", decisionId: "shared-b", sourceScope: "shared-b", campaignId: "second-campaign" };
+  const results = await Promise.all([child(f, r), child(f, other)]);
+  expect([...results].sort()).toEqual(["RESOURCE_EXECUTION_LOCKED", "claimed"].sort());
+  const winner = results[0] === "claimed" ? r : other;
+  let c = coordinator(f.db);
+  c.admitSubmission(winner);
+  c.recordOutcome({ eventId: "unknown", approvalId: winner.approvalId, kind: "unknown" });
+  c.close();
+  const admin = new DatabaseSync(f.db);
+  // Real stored claim from previous UTC day and beyond cooldown, not a new clock convention.
+  admin.prepare("UPDATE execution_claims SET day=?,claimed_at=?").run("2000-01-01", Date.now() - 72 * 3600000);
+  admin.close();
+  const later = request({ approvalId: "later", decisionId: "later", sourceScope: "later", campaignId: "third-campaign", limits: { ...r.limits, cooldownHours: 0 } });
+  expect(await child(f, later)).toBe("RESOURCE_EXECUTION_LOCKED");
+  c = coordinator(f.db);
+  c.recordOutcome({ eventId: "terminal", approvalId: winner.approvalId, kind: "provider_confirmed", providerReceiptId: "fixture-only" }); c.close();
+  expect(await child(f, later)).toBe("RESOURCE_EXECUTION_LOCKED");
+});
+
+it("unknown exact binding quarantines the account without guessing a campaign resource", async () => {
+  const f = fixture(), r = request({ budgetResource: null });
+  expect(await child(f, r)).toBe("claimed");
+  expect(await child(f, request({ approvalId: "known", decisionId: "known", sourceScope: "known", campaignId: "different", budgetResource: "customers/1/campaignBudgets/99" }))).toBe("RESOURCE_EXECUTION_LOCKED");
+});
+
+it("checks explicit scale and currency at authorization and reservation, without conversion", () => {
+  const f = fixture(), c = coordinator(f.db), r = request();
+  try {
+    authorize(c, r);
+    for (const patch of [{ moneyScale: undefined }, { moneyScale: 0 }, { moneyScale: 1.5 }, { moneyScale: Number.MAX_SAFE_INTEGER + 1 }]) {
+      expect(() => c.registerAuthorization({ ...r, ...patch } as CoordinationRequest, "approver")).toThrow("INVALID_EXECUTION_COORDINATION");
+      expect(() => c.reserveAndClaim({ ...r, ...patch } as CoordinationRequest)).toThrow("INVALID_EXECUTION_COORDINATION");
+    }
+    expect(() => c.reserveAndClaim({ ...r, currency: "EUR" })).toThrow("EXECUTION_IDENTITY_CONFLICT");
+    expect(() => c.reserveAndClaim({ ...r, moneyScale: 1000000 })).toThrow("EXECUTION_IDENTITY_CONFLICT");
+    const different = request({ approvalId: "scale", decisionId: "scale", sourceScope: "scale", moneyScale: 1000000 });
+    c.registerSource(different, different.expiresAt);
+    expect(() => c.registerAuthorization(different, "approver")).toThrow("MONEY_SCALE_CONFLICT");
+    expect(() => c.registerSource({ ...r, moneyScale: 1000000 }, r.expiresAt)).toThrow("AUTHORITY_IDENTITY_CONFLICT");
+  } finally { c.close(); }
+});
+
+it.each(["revoked", "killed", "stale"])("consumed authority cannot submit when %s, including after restart", kind => {
+  const f = fixture(), r = request(); let c = coordinator(f.db);
+  registeredFixtureClaim(c, r);
+  if (kind === "revoked") c.revokeExecution(r.approvalId);
+  else {
+    expect(c.setExecutionControl(r.company, 0, false)).toBe(1);
+    if (kind === "stale") expect(c.setExecutionControl(r.company, 1, true)).toBe(2);
+  }
+  c.close(); c = coordinator(f.db);
+  try {
+    expect(() => c.admitSubmission(r)).toThrow(kind === "revoked" ? "EXECUTION_REVOKED" : kind === "killed" ? "EXECUTION_DISABLED" : "EXECUTION_EPOCH_STALE");
+    const db = new DatabaseSync(f.db);
+    expect(db.prepare("SELECT status FROM decision_authorizations").get()?.status).toBe("consumed");
+    expect(db.prepare("SELECT count(*) n FROM execution_submissions").get()?.n).toBe(0);
+    expect(db.prepare("SELECT count(*) n FROM execution_budget_reservations").get()?.n).toBe(1); db.close();
+    expect(() => c.setExecutionControl(r.company, 99, true)).toThrow("EXECUTION_EPOCH_STALE");
+  } finally { c.close(); }
+});
+
+it("submission is one-shot, durable and does not claim to cancel in-flight work", () => {
+  const f = fixture(), r = request(); let c = coordinator(f.db);
+  registeredFixtureClaim(c, r); c.admitSubmission(r); c.close(); c = coordinator(f.db);
+  try {
+    expect(() => c.admitSubmission(r)).toThrow("EXECUTION_ALREADY_SUBMITTED");
+    c.revokeExecution(r.approvalId);
+    const db = new DatabaseSync(f.db);
+    expect(db.prepare("SELECT count(*) n FROM execution_submissions").get()?.n).toBe(1); db.close();
+  } finally { c.close(); }
+});
+
+it("v1 requires explicit additive offline migration, unique backup and restore compare; history quarantines", async () => {
+  const f = fixture(), db = new DatabaseSync(f.db);
+  db.exec(V1_SCHEMA);
+  db.exec("INSERT INTO decision_authorizations VALUES ('historic','historic-decision','opaque','fixture-approver',1,'consumed',1); INSERT INTO authority_policies VALUES ('MBC','historic-revision'); INSERT INTO authority_policy_history VALUES ('MBC','historic-revision')");
+  db.exec("INSERT INTO execution_claims VALUES ('historic','opaque','MBC','google','account','old-campaign','old-run','2000-01-01',1); INSERT INTO execution_budget_reservations VALUES ('historic','USD',99); INSERT INTO execution_outcomes VALUES ('old-event','historic','opaque','unknown',2)");
+  db.close(); const before = readFileSync(f.db);
+  expect(() => coordinator(f.db)).toThrow("EXECUTION_COORDINATOR_MIGRATION_REQUIRED");
+  expect(readFileSync(f.db)).toEqual(before);
+  const first = migrateCoordinatorV1Offline(f.db), second = migrateCoordinatorV1Offline(f.db);
+  expect(first.backupPath).not.toBe(second.backupPath);
+  expect(readFileSync(first.backupPath)).toEqual(before);
+  expect(readFileSync(f.db)).toEqual(before);
+  const migrated = new DatabaseSync(first.candidatePath);
+  expect(migrated.prepare("SELECT status FROM decision_authorizations WHERE approval_id='historic'").get()?.status).toBe("consumed");
+  expect(migrated.prepare("SELECT delta_minor FROM execution_budget_reservations").get()?.delta_minor).toBe(99);
+  expect(migrated.prepare("SELECT kind FROM execution_outcomes").get()?.kind).toBe("unknown");
+  expect(migrated.prepare("SELECT resource FROM resource_fences").get()?.resource).toBe(null);
+  expect(migrated.prepare("SELECT count(*) n FROM authorization_bindings").get()?.n).toBe(0); migrated.close();
+  expect(await child({ ...f, db: first.candidatePath }, request({ campaignId: "new-campaign" }))).toBe("RESOURCE_EXECUTION_LOCKED");
+  expect(() => migrateCoordinatorV1Offline(first.candidatePath)).toThrow("COORDINATOR_SCHEMA_UNVERIFIED");
+});
+
+it.each(["missing_trigger", "extra_table"])("%s schema fails closed rather than repairing tables/triggers", kind => {
+  const f = fixture(), c = coordinator(f.db); c.close();
+  const db = new DatabaseSync(f.db); db.exec(kind === "missing_trigger" ? "DROP TRIGGER retain_fence" : "CREATE TABLE sqliteImpostor (value TEXT)"); db.close();
+  expect(() => coordinator(f.db)).toThrow("EXECUTION_COORDINATOR_UNAVAILABLE");
+  const reopened = new DatabaseSync(f.db);
+  if (kind === "missing_trigger") expect(reopened.prepare("SELECT 1 FROM sqlite_master WHERE name='retain_fence'").get()).toBeUndefined();
+  else expect(reopened.prepare("SELECT 1 FROM sqlite_master WHERE name='sqliteImpostor'").get()).toBeDefined();
+  reopened.close();
+});
+
+it("an outcome without submission evidence still denies later submit rather than retrying uncertainty", () => {
+  const f = fixture(), c = coordinator(f.db), r = request();
+  try {
+    registeredFixtureClaim(c, r);
+    c.recordOutcome({ eventId: "uncertain", approvalId: r.approvalId, kind: "timeout" });
+    expect(() => c.admitSubmission(r)).toThrow("EXECUTION_ALREADY_SUBMITTED");
+  } finally { c.close(); }
 });
