@@ -83,6 +83,43 @@ export function runtimeBudgetEnrollment(account: string): boolean {
   } finally { db?.close(); }
 }
 
+/** Generic local inspection only. Fixed server target, no provisioning, no
+ * account/control reads, no provider configuration, and no writable connection.
+ * Existing rollback-header/path checks reject SQLite sidecar creation paths. */
+export function inspectBudgetEnrollmentReadonly() {
+  const { database, marker } = enrollmentPaths();
+  const result: { database: "missing" | "available" | "unavailable"; marker: "missing" | "available" | "unavailable"; schema: "not_checked" | "compatible" | "incompatible"; enrollment: "unverified" | "domain_verified" } = {
+    database: "unavailable", marker: "unavailable", schema: "not_checked", enrollment: "unverified",
+  };
+  let db: DatabaseSync | undefined;
+  try {
+    result.database = present(database) ? "available" : "missing";
+    result.marker = present(marker) ? "available" : "missing";
+    if (result.database !== "available" || result.marker !== "available") return result;
+    const identity = markerIdentity(marker);
+    if (["-wal", "-shm", "-journal"].some(s => present(database + s))) throw new Error("UNSAFE_LEDGER");
+    const inode = rollbackLedger(database);
+    db = new DatabaseSync(database, { readOnly: true });
+    db.exec("PRAGMA query_only=ON; PRAGMA busy_timeout=1000; BEGIN");
+    try { verify(db, identity); }
+    catch (error) {
+      if (error instanceof Error && error.message === "GOOGLE_BUDGET_ENROLLMENT_MIGRATION_REQUIRED") {
+        result.schema = "incompatible";
+        return result;
+      }
+      throw error;
+    }
+    if (!present(database) || !present(marker) || markerIdentity(marker) !== identity) throw new Error("REPLACED");
+    const current = lstatSync(database);
+    if (current.dev !== inode.dev || current.ino !== inode.ino) throw new Error("REPLACED");
+    result.schema = "compatible";
+    result.enrollment = "domain_verified";
+    return result;
+  } catch {
+    return { ...result, database: "unavailable" as const, schema: "not_checked" as const, enrollment: "unverified" as const };
+  } finally { db?.close(); }
+}
+
 function snapshot(db: DatabaseSync): string {
   return JSON.stringify(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*' ORDER BY name").all().map(({ name }) => {
     const q = db.prepare(`SELECT * FROM "${String(name).replaceAll('"', '""')}" ORDER BY rowid`);

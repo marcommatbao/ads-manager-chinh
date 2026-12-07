@@ -3,12 +3,12 @@ import { lstatSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { cookies } from "next/headers";
 import { resolveSession, type SessionMemberRecord } from "../auth";
-import { authorizeHuman } from "./human-approval";
-import { collectHumanBudget } from "./google-budget-evidence";
-import { enrollmentPaths, runtimeBudgetEnrollment } from "./budget-enrollment";
+import { isCompany } from "../companies/registry";
+import { canAccessCompany } from "../permissions";
+import { enrollmentPaths, runtimeBudgetEnrollment, inspectBudgetEnrollmentReadonly } from "./budget-enrollment";
 import { ExecutionCoordinator } from "./execution-coordinator";
 import { executeBoundedBudget, type SingleAttemptBudgetAdapter } from "./bounded-execution";
-import { prepareGoogleBudgetTransport } from "./google-budget-transport";
+import type { prepareGoogleBudgetTransport } from "./google-budget-transport";
 
 if (typeof window !== "undefined") throw new Error("SERVER_ONLY_BUDGET_COMPOSITION");
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -22,7 +22,7 @@ const runtimeGaps = ["canonical_mount_shared_across_all_writers_unqualified", "r
  * A future runtime verifier installs a private issuer here after qualifying the
  * evidence sources; the execution pipeline below does not need replacement. */
 export async function openIntegratedBudgetComposition() {
-  return openComposition(prepareGoogleBudgetTransport, false);
+  return openComposition(async r => (await import("./google-budget-transport")).prepareGoogleBudgetTransport(r), false);
 }
 
 async function openComposition(prepare: typeof prepareGoogleBudgetTransport | ((r: {company:string;accountId:string;campaignId:string}) => Promise<SingleAttemptBudgetAdapter>), fixture: boolean) {
@@ -30,14 +30,23 @@ async function openComposition(prepare: typeof prepareGoogleBudgetTransport | ((
   const proofHash = createHash("sha256").update(token ?? "").digest("hex");
   const freshHuman = (company: string) => {
     const members: SessionMemberRecord[] = JSON.parse(readFileSync(resolve("data/team-members.json"),"utf8"));
-    return authorizeHuman(token ? resolveSession(token,id => members.find(m=>m.id===id)??null) : null,company);
+    const actor = token ? resolveSession(token,id => members.find(m=>m.id===id)??null) : null;
+    if (!actor) throw new Error("UNAUTHORIZED");
+    if (actor.role !== "super_admin" || actor.mustChangePassword || actor.id.startsWith("seo_")) throw new Error("FORBIDDEN");
+    if (!isCompany(company) || !canAccessCompany(actor,company) || !(actor.companies.includes("ALL") || actor.companies.includes(company))) throw new Error("COMPANY_SCOPE_DENIED");
+    return actor;
   };
   function verify(c: ExecutionCoordinator, id: string, expectedHash: string) {
     const stored = c.humanIntent(id), actor = freshHuman(stored.request.company);
     if (!runtimeBudgetEnrollment(stored.request.accountId)) throw new Error("EXACT_ENROLLMENT_REQUIRED");
     return c.verifyHumanDispatch(id,expectedHash,actor.id,proofHash,enrollmentPaths().database);
   }
-  function readiness(id: string, expectedHash: string) {
+  function readiness(id?: string, expectedHash?: string) {
+      if (id === undefined && expectedHash === undefined) return {
+        status: "integration_blocked" as const, executionAllowed: false as const,
+        local: inspectBudgetEnrollmentReadonly(), blockers: [...runtimeGaps],
+      };
+      if (!id || !expectedHash) throw new Error("EXACT_INTENT_REQUIRED");
       const blockers: string[] = [];
       let c: ExecutionCoordinator | undefined;
       try { c = new ExecutionCoordinator(); verify(c,id,expectedHash); }
@@ -62,7 +71,7 @@ async function openComposition(prepare: typeof prepareGoogleBudgetTransport | ((
           transportContract:transport.transportContract,
           async read(request,signal) {
             if (fingerprintVerified) return transport.read(request,signal);
-            const evidence = await collectHumanBudget(request);
+            const evidence = await (await import("./google-budget-evidence")).collectHumanBudget(request);
             signal.throwIfAborted();
             const b = evidence.budget;
             const fingerprint = hash([b.company,b.provider,b.accountId,b.campaignId,b.budgetResource,b.currency,b.moneyScale,b.budgetMinor,b.explicitlyShared,b.linkedCampaignIds,evidence.provenance]);

@@ -16,6 +16,7 @@ import { readAutomationJson } from "@/lib/automation/settings-response";
 import KeywordDiscoveryPolicyPanel from "@/components/settings/KeywordDiscoveryPolicyPanel";
 import KeywordExecutionPolicyPanel from "@/components/settings/KeywordExecutionPolicyPanel";
 import ScheduledShadowPanel from "@/components/settings/ScheduledShadowPanel";
+import ExecutionReadinessPanel from "@/components/settings/ExecutionReadinessPanel";
 import BoundedPolicyPanel from "@/components/settings/BoundedPolicyPanel";
 import EvaluatorPolicyPanel from "@/components/settings/EvaluatorPolicyPanel";
 import { Loader2, Play, Eye, ShieldCheck, AlertTriangle } from "lucide-react";
@@ -383,6 +384,7 @@ function AutomationCompanySettings({ company, onSelectCompany }: { company: Comp
           </p>
         )}
       </div>
+      <ExecutionReadinessPanel />
       <BoundedPolicyPanel />
       <ScheduledShadowPanel />
       <EvaluatorPolicyPanel />

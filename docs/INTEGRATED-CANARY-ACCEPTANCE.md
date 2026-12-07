@@ -125,3 +125,25 @@ changes; prepare and approve a new canonical request rather than editing one.
 Loopback servers and temporary databases are closed/removed in test cleanup.
 No Google credentials or provider network are used by the integrated fixture.
 Build/publish/runtime qualification are deliberately not claimed.
+
+## Admin read-only readiness inspection (2026-12-07)
+
+Settings → Automation now offers a click-only Admin inspection through
+`POST /api/automation/execution-readiness` with an empty JSON object. The current
+signed cookie is resolved against fresh members before and after inspection.
+The generic composition readiness uses a fixed canonical read-only probe, not
+an execution coordinator connection: missing files are never provisioned;
+symlinks, SQLite WAL headers and journal/SHM/WAL sidecars are rejected before
+opening SQLite. Only declared enrollment schemas and domain/version metadata
+are checked. No account, control, intent, provider credential or budget is read
+by this probe. Diagnostics contain only bounded status enums and the four
+missing evidence-source codes; no paths, subjects or stored values are returned.
+An available marker and compatible local schema do not verify account enrollment,
+shared mounts, writer coverage, live transport, or independent receipts.
+
+Every response keeps `executionAllowed=false`. Offline test success is separate
+from unverified live conditions. VI/EN UI wording is proposed pending BA review.
+This surface creates no authority issuer or mutation route. The old shadow window
+ended December 5 and is not reactivated. Main must still supply and qualify the
+four evidence sources, exact business contract and independent receipt policy
+above, then perform authorized build/publication/runtime preparation separately.
