@@ -14,31 +14,31 @@ import type { MessageKey } from "@/lib/i18n/messages";
 
 /** Kênh đặt được trần ngân sách (Settings → KPI) — lấy từ sổ kênh dùng chung (`channels` của GET /api/settings/kpi). */
 type ChannelBudget = Record<string, number>;
-type ChannelSpend = Record<string, number>;
+type ChannelSpend = Record<string, number | null>;
 
 interface MbcPnl {
   company: "MBC";
-  spendGoogle: number; spendFacebook: number; totalSpend: number;
+  spendGoogle: number | null; spendFacebook: number | null; totalSpend: number | null;
   /** 12/10: đối tác hỗ trợ + chi phí thật (= tổng − hỗ trợ). Thiếu ở payload cũ trong bộ đệm → coi như 0. */
-  partnerSupport?: number; netSpend?: number;
+  partnerSupport?: number; netSpend?: number | null;
   spendByChannel?: ChannelSpend;
   spendFacebookError?: string | null; spendGoogleError?: string | null;
   spendFacebookStaleAt?: string | null;
-  revenue: number; orders: number; aov: number; costPerOrder: number;
-  adCostRatioPct: number; projectedRevenue: number;
+  revenue: number; orders: number; aov: number; costPerOrder: number | null;
+  adCostRatioPct: number | null; projectedRevenue: number;
   // true khi Report API (count-revenue) lỗi/timeout — các số ở trên đã bị
   // coerce về 0, KHÔNG phải doanh thu thật bằng 0.
   revenueSourceError?: boolean;
 }
 interface MbiPnl {
   company: "MBI";
-  spendGoogle: number; spendFacebook: number; totalSpend: number;
+  spendGoogle: number | null; spendFacebook: number | null; totalSpend: number | null;
   /** 12/10: đối tác hỗ trợ + chi phí thật (= tổng − hỗ trợ). Thiếu ở payload cũ trong bộ đệm → coi như 0. */
-  partnerSupport?: number; netSpend?: number;
+  partnerSupport?: number; netSpend?: number | null;
   spendByChannel?: ChannelSpend;
   spendFacebookError?: string | null; spendGoogleError?: string | null;
   spendFacebookStaleAt?: string | null;
-  orders: number; costPerOrder: number; projectedOrders: number;
+  orders: number; costPerOrder: number | null; projectedOrders: number;
   // true khi Report API (count-sale-order-paid) lỗi/timeout — orders ở trên
   // đã bị coerce về 0, KHÔNG phải đơn hàng thật bằng 0.
   ordersSourceError?: boolean;
@@ -58,8 +58,8 @@ interface MetricDelta {
 }
 interface PnlComparison {
   label: string; comparedDays: number; truncated: boolean;
-  MBC: { totalSpend: MetricDelta; revenue: MetricDelta; orders: MetricDelta };
-  MBI: { totalSpend: MetricDelta; orders: MetricDelta };
+  MBC: { totalSpend: MetricDelta | null; revenue: MetricDelta; orders: MetricDelta };
+  MBI: { totalSpend: MetricDelta | null; orders: MetricDelta };
 }
 interface ApiResponse {
   success: boolean;
@@ -79,7 +79,7 @@ interface ApiResponse {
 // Số đầy đủ (không rút gọn), chuẩn theo ngôn ngữ đang chọn (vi-VN: 123.456.789đ) + hậu tố đ.
 function makeFmt(loc: string) {
   return {
-    fmtVND: (v: number): string => `${Math.round(v).toLocaleString(loc)}đ`,
+    fmtVND: (v: number | null): string => v == null ? "—" : `${Math.round(v).toLocaleString(loc)}đ`,
     fmtNum: (v: number): string => v.toLocaleString(loc),
   };
 }
@@ -283,13 +283,13 @@ function ProfitReadiness({ company, from, to }: { company: string | null; from?:
 
 function SpendRow({ g, f, t: totalSpend, accent, fbError, ggError, fbStaleAt, manualExcluded, spendDelta, byChannel, budget, channels }: {
   channels: AdChannelDef[];
-  g: number; f: number; t: number; accent: string;
+  g: number | null; f: number | null; t: number | null; accent: string;
   fbError?: string | null; ggError?: string | null;
   /** Chi phí Facebook là số cũ đọc lúc này — số ĐÚNG, chỉ không mới. */
   fbStaleAt?: string | null;
   /** Chế độ tuần: chi phí nhập tay TikTok/Zalo không nằm trong tổng. */
   manualExcluded?: boolean;
-  spendDelta?: MetricDelta;
+  spendDelta?: MetricDelta | null;
   /** Chi phí thực tế tách theo kênh. Thiếu (payload cũ trong bộ đệm 10 phút)
    *  thì lùi về đúng hai kênh đo được, không bịa ra kênh nào bằng 0. */
   byChannel?: ChannelSpend;
@@ -303,21 +303,14 @@ function SpendRow({ g, f, t: totalSpend, accent, fbError, ggError, fbStaleAt, ma
   // hạn mức gọi API (`Application request limit reached`) thì chi phí về 0 —
   // hiện thành "0đ" là báo sai một con số tiền, và tổng chi phí bên cạnh cũng
   // thiếu đúng phần đó mà không ai biết.
-  const anyError = !!fbError || !!ggError || (!!fbStaleAt && f <= 0);
-  // Số cũ KHÁC không có số. Meta ở bậc development_access bị chặn suốt, mà chi
-  // tiêu Facebook của một tháng gần như không đổi giữa hai lần xem — nên khi bị
-  // chặn thì hiện số đọc được gần nhất KÈM MỐC GIỜ, tốt hơn hẳn một dấu gạch.
-  // Chốt thứ hai, độc lập với backend: mốc giờ mà chi phí bằng 0 thì KHÔNG
-  // phải một phép đo cũ — đó là "không có số", và dán nhãn "số cũ" kèm câu
-  // "con số vẫn đúng tại thời điểm đó" lên số 0 là một lời trấn an sai về tiền.
-  // Một tài khoản đang chạy quảng cáo không tiêu đúng 0đ cả tháng.
-  const staleUsable = !!fbStaleAt && f > 0;
+  const anyError = !!fbError || !!ggError || (!!fbStaleAt && f == null);
+  // A cached, successfully measured zero is still a usable value.
+  const staleUsable = !!fbStaleAt && f != null;
   const staleLabel = staleUsable
     ? new Date(fbStaleAt!).toLocaleString(loc, { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" })
     : null;
-  // Có mốc giờ nhưng số bằng 0 → coi như không lấy được, để tổng bên cạnh được
-  // đánh dấu THIẾU thay vì âm thầm cộng 0.
-  const fbUnavailable = !!fbError || (!!fbStaleAt && f <= 0);
+  // A timestamp without a value is unavailable.
+  const fbUnavailable = !!fbError || (!!fbStaleAt && f == null);
   // Thiếu bảng theo kênh (payload cũ còn trong bộ đệm) thì chỉ dựng lại hai kênh
   // đo được — KHÔNG suy ngược phần còn lại thành TikTok/Zalo, vì phần chênh có
   // thể là bất cứ kênh nào người ta đã khai.
@@ -337,12 +330,12 @@ function SpendRow({ g, f, t: totalSpend, accent, fbError, ggError, fbStaleAt, ma
   const visibleChannels = spendKeys.filter(ch => {
     if (isAuto(ch)) return true;
     if (manualExcluded) return false;
-    return spend[ch] > 0 || (ch !== "other" && (budget?.[ch] ?? 0) > 0);
+    return (spend[ch] ?? 0) > 0 || (ch !== "other" && (budget?.[ch] ?? 0) > 0);
   });
 
   const overspent = budgetKeys
-    .filter(ch => (budget?.[ch] ?? 0) > 0 && spend[ch] > budget![ch])
-    .map(ch => ({ ch, over: spend[ch] - budget![ch] }));
+    .filter(ch => (budget?.[ch] ?? 0) > 0 && (spend[ch] ?? 0) > budget![ch])
+    .map(ch => ({ ch, over: (spend[ch] ?? 0) - budget![ch] }));
 
   return (
     <div className="space-y-1.5 mb-3">
@@ -356,7 +349,7 @@ function SpendRow({ g, f, t: totalSpend, accent, fbError, ggError, fbStaleAt, ma
               key={ch}
               label={label}
               manual={!isAuto(ch)}
-              actual={spend[ch]}
+              actual={spend[ch] ?? 0}
               target={ch === "other" ? 0 : budget?.[ch] ?? 0}
               value={unavailable ? "—" : fmtVND(spend[ch])}
               unavailable={unavailable}
@@ -368,7 +361,7 @@ function SpendRow({ g, f, t: totalSpend, accent, fbError, ggError, fbStaleAt, ma
       <div className="grid grid-cols-1 gap-2">
         <Cell
           label={anyError ? t("overview.pnl.total.missing") : t("overview.pnl.total.sum", { channels: visibleChannels.map(c => channelLabel(channels, c)).join(" + ") })}
-          value={fmtVND(totalSpend)} strong accent={accent} delta={spendDelta} money
+          value={fmtVND(totalSpend)} strong accent={accent} delta={spendDelta ?? undefined} money
         />
       </div>
       {overspent.length > 0 && (
@@ -389,7 +382,7 @@ function SpendRow({ g, f, t: totalSpend, accent, fbError, ggError, fbStaleAt, ma
         <p className="rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-1.5 text-[10px] text-amber-800">
           {rich(t("overview.pnl.err.unavailable", {
             names: `${fbUnavailable ? "Facebook" : ""}${fbUnavailable && ggError ? t("overview.pnl.err.and") : ""}${ggError ? "Google" : ""}`,
-            reason: fbError ?? ggError ?? t("overview.pnl.err.staleZero"),
+            reason: [fbUnavailable ? `Facebook: ${fbError ?? t("overview.pnl.err.staleZero")}` : null, ggError ? `Google: ${ggError}` : null].filter(Boolean).join("; "),
           }))}
         </p>
       )}
@@ -522,10 +515,10 @@ function ChannelCell({ label, value, actual, target, manual, unavailable, budget
  * Thanh tiến độ KPI. higherIsBetter=false (chi QC): vượt = đỏ.
  * higherIsBetter=true (DT/Đơn): đạt cao = xanh, thiếu = đỏ.
  */
-function KpiBar({ label, actual, target, money, higherIsBetter, derived }: { label: string; actual: number; target?: number; money?: boolean; higherIsBetter?: boolean; derived?: boolean }) {
+function KpiBar({ label, actual, target, money, higherIsBetter, derived }: { label: string; actual: number | null; target?: number; money?: boolean; higherIsBetter?: boolean; derived?: boolean }) {
   const t = useT();
   const { fmtVND, fmtNum } = makeFmt(useIntlLocale());
-  if (!target) return null;
+  if (!target || actual == null) return null;
   const pct = Math.round((actual / target) * 100);
   const diff = actual - target;
   const f = (v: number) => (money ? fmtVND(v) : fmtNum(Math.round(v)));
@@ -567,14 +560,14 @@ function KpiBar({ label, actual, target, money, higherIsBetter, derived }: { lab
 
 /** 12/10: chỉ hiện khi tháng có tiền đối tác hỗ trợ — tổng chi ở trên vẫn là chi tiêu gộp (so với trần đã cộng hỗ trợ);
  *  chi phí/đơn và tỉ lệ QC/DT bên dưới tính theo chi phí thật. */
-function SupportLine({ support, net }: { support?: number; net?: number }) {
+function SupportLine({ support, net }: { support?: number; net?: number | null }) {
   const t = useT();
   const { fmtVND } = makeFmt(useIntlLocale());
   if (!support || support <= 0) return null;
   return (
     <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 mb-2">
       <span className="text-emerald-800">{t("overview.pnl.support.partner")} <b>−{fmtVND(support)}</b></span>
-      <span className="text-slate-700">{t("overview.pnl.support.net")} <b>{fmtVND(net ?? 0)}</b></span>
+      <span className="text-slate-700">{t("overview.pnl.support.net")} <b>{fmtVND(net ?? null)}</b></span>
     </div>
   );
 }
@@ -600,7 +593,7 @@ function MbcCard({ d, adSpendTarget, revenueTarget, channelTargets, derived, man
         <Cell label={t("overview.pnl.cell.orders")} value={fmtNum(d.orders)} icon={<ShoppingCart className="h-3 w-3" />} delta={cmp?.MBC.orders} higherIsBetter />
         <Cell label={t("overview.pnl.cell.aov")} value={fmtVND(d.aov)} />
         <Cell label={t("overview.pnl.cell.costPerOrder")} value={fmtVND(d.costPerOrder)} />
-        <Cell label={t("overview.pnl.cell.adRatio")} value={`${d.adCostRatioPct}%`} icon={<Percent className="h-3 w-3" />} accent={d.adCostRatioPct > 30 ? "text-red-600" : d.adCostRatioPct > 15 ? "text-amber-600" : "text-emerald-600"} />
+        <Cell label={t("overview.pnl.cell.adRatio")} value={d.adCostRatioPct == null ? "—" : `${d.adCostRatioPct}%`} icon={<Percent className="h-3 w-3" />} accent={d.adCostRatioPct == null ? "text-slate-500" : (d.adCostRatioPct ?? 0) > 30 ? "text-red-600" : (d.adCostRatioPct ?? 0) > 15 ? "text-amber-600" : "text-emerald-600"} />
         <Cell label={t("overview.pnl.cell.projectedRevenue")} value={fmtVND(d.projectedRevenue)} accent="text-violet-700" />
       </div>
     </div>
@@ -625,7 +618,7 @@ function MbiCard({ d, adSpendTarget, ordersTarget, channelTargets, derived, manu
       <KpiBar label={t("overview.pnl.kpi.adBudget")} actual={d.totalSpend} target={adSpendTarget} money derived={derived} />
       <div className="grid grid-cols-2 gap-2">
         <Cell label={t("overview.pnl.cell.orders")} value={fmtNum(d.orders)} icon={<ShoppingCart className="h-3 w-3" />} delta={cmp?.MBI.orders} higherIsBetter />
-        <Cell label={t("overview.pnl.cell.costPerOrder")} value={fmtVND(d.costPerOrder)} accent={d.costPerOrder > 300000 ? "text-red-600" : "text-slate-800"} />
+        <Cell label={t("overview.pnl.cell.costPerOrder")} value={fmtVND(d.costPerOrder)} accent={(d.costPerOrder ?? 0) > 300000 ? "text-red-600" : "text-slate-800"} />
         <Cell label={t("overview.pnl.cell.projectedOrders")} value={fmtNum(d.projectedOrders)} accent="text-violet-700" />
       </div>
       <p className="text-[10px] text-slate-400 mt-2">{t("overview.pnl.mbi.note")}</p>

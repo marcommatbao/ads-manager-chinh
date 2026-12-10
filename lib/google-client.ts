@@ -205,6 +205,8 @@ let _credKey = "";
 export interface UniqueUsersResult {
   /** campaignId → số người dùng duy nhất. KHÔNG có khoá = Google không trả cho chiến dịch đó. */
   byCampaign: Map<string, number>;
+  /** Account-qualified keys for consumers that must distinguish duplicate campaign IDs. */
+  byAccountCampaign?: Map<string, number>;
   /** Lý do lấy hụt, để giao diện nói thật thay vì hiện 0. null = không có lỗi. */
   error: string | null;
 }
@@ -216,6 +218,17 @@ class GoogleAdsClient {
     // khách (công ty khác) không thấy tài khoản nào dù đã chọn (mini-spec GATEWAY-CONNECT-1, điểm B).
     if (gatewayEnabled()) return companyIds().map((id) => gatewayCustomerIdFor(id) ?? "").filter(Boolean);
     return companyIds().map((id) => envFor(id, "GOOGLE_ADS_CUSTOMER_ID")).filter(Boolean);
+  }
+
+  /** Explicit scopes are request-local and may only narrow configured accounts. */
+  private resolveAccountScope(accountIds?: readonly string[]): string[] {
+    if (accountIds?.length === 0) return [];
+    const configured = this.customerIds;
+    if (accountIds === undefined) return [...new Set(configured)];
+    if (accountIds.some(id => !configured.includes(id))) {
+      throw new Error("Google Ads account scope contains an unconfigured account.");
+    }
+    return [...new Set(accountIds)];
   }
 
   private get baseCredentials() {
@@ -270,8 +283,9 @@ class GoogleAdsClient {
   }
 
   // ── 1. Get campaigns (all accounts) ──
-  async getCampaigns(): Promise<GoogleCampaignRaw[]> {
-    const ids = this.customerIds;
+  async getCampaigns(accountIds?: readonly string[]): Promise<GoogleCampaignRaw[]> {
+    const ids = this.resolveAccountScope(accountIds);
+    if (accountIds !== undefined && ids.length === 0) return [];
     if (ids.length === 0) throw new Error("No Google Ads customer IDs configured.");
 
     const allCampaigns = await Promise.all(
@@ -329,8 +343,9 @@ class GoogleAdsClient {
   async getCampaignInsights(dateRange: {
     from: string;
     to: string;
-  }, includeRemoved = false): Promise<GoogleInsightRaw[]> {
-    const ids = this.customerIds;
+  }, includeRemoved = false, accountIds?: readonly string[]): Promise<GoogleInsightRaw[]> {
+    const ids = this.resolveAccountScope(accountIds);
+    if (accountIds !== undefined && ids.length === 0) return [];
     if (ids.length === 0) throw new Error("No Google Ads customer IDs configured.");
 
     const allInsights = await Promise.all(
@@ -602,11 +617,15 @@ class GoogleAdsClient {
   // ra ngày 2026-07-29 với campaign.start_date/end_date, hỏng đồng bộ toàn tài
   // khoản (xem ghi chú ở fetchCampaignsForAccount).
   //
-  // Nên hàm này KHÔNG BAO GIỜ ném lỗi: hỏng thì trả map rỗng kèm lý do, cột
+  // Lỗi provider được trả tường minh; scope không hợp lệ vẫn ném lỗi.
+  // Với lỗi provider: hỏng thì trả map rỗng kèm lý do, cột
   // trên giao diện hiện "—" và nói được vì sao. Chi phí tối đa của việc hỏng
   // là mất đúng một cột.
-  async getUniqueUsersByCampaign(dateRange: { from: string; to: string }): Promise<UniqueUsersResult> {
-    const ids = this.customerIds;
+  async getUniqueUsersByCampaign(dateRange: { from: string; to: string }, accountIds?: readonly string[]): Promise<UniqueUsersResult> {
+    const ids = this.resolveAccountScope(accountIds);
+    if (accountIds !== undefined && ids.length === 0) {
+      return { byCampaign: new Map(), byAccountCampaign: new Map(), error: null };
+    }
     if (ids.length === 0) {
       return { byCampaign: new Map(), error: "Chưa cấu hình tài khoản Google Ads." };
     }
@@ -633,6 +652,7 @@ class GoogleAdsClient {
     devLog("getUniqueUsersByCampaign", query);
 
     const byCampaign = new Map<string, number>();
+    const byAccountCampaign = new Map<string, number>();
     const errors: string[] = [];
 
     await Promise.all(ids.map(async (customerId) => {
@@ -648,6 +668,7 @@ class GoogleAdsClient {
           // và "không đo được" là hai chuyện khác hẳn nhau.
           if (id && raw !== null && raw !== undefined) {
             byCampaign.set(id, Number(raw));
+            byAccountCampaign.set(`${customerId}:${id}`, Number(raw));
           }
         }
       } catch (err: unknown) {
@@ -659,6 +680,7 @@ class GoogleAdsClient {
 
     return {
       byCampaign,
+      byAccountCampaign,
       error: errors.length > 0 ? errors.join(" | ") : null,
     };
   }

@@ -143,22 +143,22 @@ export async function getGoogleCampaignPerformance(
       .map((c) => GOOGLE_CUSTOMER_IDS[c])
       .filter((id): id is string => !!id);
 
-    // getUniqueUsersByCampaign không bao giờ ném lỗi (xem lib/google-client.ts):
+    // getUniqueUsersByCampaign trả lỗi provider tường minh (xem lib/google-client.ts):
     // hỏng thì trả map rỗng kèm lý do, nên đặt chung Promise.all vẫn an toàn —
     // một cột hụt số KHÔNG được phép làm hỏng cả bảng campaign.
     const [allCampaigns, allInsights, uniqueUsers] = await Promise.all([
-      googleAdsClient.getCampaigns(),
-      from && to ? googleAdsClient.getCampaignInsights({ from, to }) : Promise.resolve([]),
+      googleAdsClient.getCampaigns(allowedAccountIds),
+      from && to ? googleAdsClient.getCampaignInsights({ from, to }, false, allowedAccountIds) : Promise.resolve([]),
       from && to
-        ? googleAdsClient.getUniqueUsersByCampaign({ from, to })
-        : Promise.resolve({ byCampaign: new Map<string, number>(), error: "Chưa chọn khoảng thời gian." }),
+        ? googleAdsClient.getUniqueUsersByCampaign({ from, to }, allowedAccountIds)
+        : Promise.resolve({ byCampaign: new Map<string, number>(), byAccountCampaign: new Map<string, number>(), error: "Chưa chọn khoảng thời gian." }),
     ]);
 
     const filteredCampaigns = allCampaigns.filter((c) => allowedAccountIds.includes(c.accountId));
     const filteredInsights = allInsights.filter((i) => allowedAccountIds.includes(i.accountId));
 
     const campaigns: Campaign[] = filteredCampaigns.map((c) => {
-      const campaignInsights = filteredInsights.filter((i) => i.campaignId === c.id);
+      const campaignInsights = filteredInsights.filter((i) => i.accountId === c.accountId && i.campaignId === c.id);
       const totalClicks      = campaignInsights.reduce((s, i) => s + i.clicks, 0);
       const totalImpressions = campaignInsights.reduce((s, i) => s + i.impressions, 0);
       const totalCostMicros  = campaignInsights.reduce((s, i) => s + i.costMicros, 0);
@@ -195,8 +195,8 @@ export async function getGoogleCampaignPerformance(
           revenue:     totalRevenue,
           // Không có khoá trong map = Google không trả cho chiến dịch này
           // (Search/PMax). Để null chứ không hạ về 0.
-          uniqueUsers: uniqueUsers.byCampaign.has(c.id)
-            ? uniqueUsers.byCampaign.get(c.id)!
+          uniqueUsers: uniqueUsers.byAccountCampaign?.has(`${c.accountId}:${c.id}`)
+            ? uniqueUsers.byAccountCampaign.get(`${c.accountId}:${c.id}`)!
             : null,
         },
       };

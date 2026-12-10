@@ -12,6 +12,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
 import { getCompaniesForRole } from "@/lib/permissions";
 import { getCompanyPnl, type CompanyPnlResult } from "@/lib/finance/company-pnl";
+import { dashboardPnl } from "@/lib/finance/pnl-dashboard";
 import { mondayOf } from "@/lib/finance/period";
 
 export const dynamic = "force-dynamic";
@@ -69,7 +70,7 @@ export async function GET(request: NextRequest) {
       // bình thường. Trước đây mọi lần Meta chặn đều rơi vào TTL 60 giây, tức
       // cứ mỗi phút lại chạy lại cả chuỗi đo — ở bậc development_access (~60
       // lượt/giờ) chính việc thử lại dồn dập đó nuôi sống lệnh chặn.
-      const degraded = Boolean(data.MBC.spendFacebookError || data.MBI.spendFacebookError);
+      const degraded = Boolean(data.MBC.spendFacebookError || data.MBI.spendFacebookError || data.MBC.spendGoogleError || data.MBI.spendGoogleError);
       cache.set(cacheKey, {
         data,
         expires: Date.now() + (degraded ? TTL_DEGRADED_MS : TTL_MS),
@@ -88,16 +89,21 @@ export async function GET(request: NextRequest) {
       periodLabel: data.periodLabel,
       targets: data.targets,
       manualExcluded: data.manualExcluded,
-      ...(data.comparison ? { comparison: data.comparison } : {}),
+      ...(data.comparison ? { comparison: {
+        ...data.comparison,
+        // Never compare incomplete spend across periods.
+        MBC: { ...data.comparison.MBC, totalSpend: data.comparison.spendComplete ? data.comparison.MBC.totalSpend : null },
+        MBI: { ...data.comparison.MBI, totalSpend: data.comparison.spendComplete ? data.comparison.MBI.totalSpend : null },
+      } } : {}),
       companies: {
-        ...(allowed.has("MBC") ? { MBC: data.MBC } : {}),
-        ...(allowed.has("MBI") ? { MBI: data.MBI } : {}),
+        ...(allowed.has("MBC") ? { MBC: dashboardPnl(data.MBC) } : {}),
+        ...(allowed.has("MBI") ? { MBI: dashboardPnl(data.MBI) } : {}),
       },
       generatedAt: data.generatedAt,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Unknown error";
     console.error("[api/finance/company-pnl]", message);
-    return NextResponse.json({ success: false, error: `Không tính được P&L: ${message}` }, { status: 502 });
+    return NextResponse.json({ success: false, error: "Không tính được P&L: service_error" }, { status: 502 });
   }
 }

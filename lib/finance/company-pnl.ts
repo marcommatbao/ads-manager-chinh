@@ -122,6 +122,8 @@ export interface MbiPnl {
 }
 
 export interface PnlComparison {
+  /** Both periods have all advertising sources available. */
+  spendComplete?: boolean;
   /** Khoảng đem ra so, đã cắt đúng số ngày đã trôi của kỳ này. */
   label: string;
   comparedDays: number;
@@ -405,6 +407,7 @@ export async function getCompanyPnl(period: PnlPeriodInput = ""): Promise<Compan
     ...(prev && before
       ? {
           comparison: {
+            spendComplete: ![spend.metaError, spend.googleError, before.spend.metaError, before.spend.googleError].some(Boolean),
             label: prev.label,
             comparedDays: prev.comparedDays,
             truncated: prev.truncated,
